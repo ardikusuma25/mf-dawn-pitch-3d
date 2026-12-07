@@ -1,0 +1,692 @@
+// Dawn Pitch 3D: the match itself. Boot, the state machine (title, kickoff, play,
+// goal, half time, full time), the player you steer, every team's AI around you,
+// possession, tackles, keeper saves, restarts, the broadcast camera, and the
+// deterministic ?shot= scenes the screenshots are taken from.
+//
+// ?seed=N fixes the match's luck. ?speed=N hurries the clock (tests use it).
+// ?shot=kickoff|press|goal|fulltime stages one still scene and sets
+// window.__shotReady when it has been painted twice.
+import { createWorld3D } from './pitch.js';
+import { createTeam, syncPlayerMesh, setActiveRing } from './players.js';
+import { createBall, resetBall, kickBall, updateBall, BALL_R } from './ball.js';
+import { createInput } from './input.js';
+import { createAudio } from './audio.js';
+import { createHud } from './hud.js';
+import { controlPlayer, twoNearest, SPEED } from './ai.js';
+import {
+  PITCH, HALF_SECONDS, clamp, createRng, displayClock, formationHomes, choosePassTarget, staminaSpeedFactor,
+} from './logic.js';
+
+const params = new URLSearchParams(window.location.search);
+const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
+const rng = createRng(Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 1e9));
+const speedScale = Math.max(1, Number.parseFloat(params.get('speed') ?? '1') || 1);
+const shotName = params.get('shot');
+
+const canvas = document.getElementById('game');
+const { renderer, scene, camera, crowd } = createWorld3D(canvas);
+const dawn = createTeam(scene, 'dawn', 1, 0);
+const dusk = createTeam(scene, 'dusk', -1, 2);
+const allPlayers = [...dawn, ...dusk];
+const ball = createBall(scene);
+const input = createInput();
+const audio = createAudio();
+const hud = createHud();
+const status = document.getElementById('status');
+
+const L = PITCH.length / 2;
+const W = PITCH.width / 2;
+
+const state = {
+  phase: 'title',
+  phaseT: 0,
+  playSeconds: 0,
+  score: { dawn: 0, dusk: 0 },
+  kickoffSide: 'dawn',
+  active: null, // the Dawn player the user steers
+  charge: 0, // 0..1 while Space is held over the ball
+  charging: false,
+  spaceWas: false,
+  graceT: 0, // seconds where a fresh receiver cannot be robbed
+  camX: 0,
+  lastTouch: 'dawn',
+};
+
+for (const p of allPlayers) {
+  p.attackDir = p.side === 'dawn' ? 1 : -1;
+  p.vx = 0;
+  p.vz = 0;
+  p.mx = 0;
+  p.mz = 0;
+  p.mspeed = 0;
+  p.think = rng() * 0.5;
+  p.windup = 0;
+  p.shotPower = 0.6;
+  p.laneZ = p.z;
+  p.holdT = 0;
+  p.pressing = false;
+  p.diving = false;
+}
+
+// The passing-lane flash: a bright line from passer to receiver that fades fast.
+const flashGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+const flashMat = new THREE.LineBasicMaterial({ color: 0xffe14d, transparent: true, opacity: 0 });
+const flash = new THREE.Line(flashGeo, flashMat);
+scene.add(flash);
+let flashT = 0;
+
+function announce(msg) {
+  status.textContent = msg;
+}
+
+function teamOf(side) {
+  return side === 'dawn' ? dawn : dusk;
+}
+function opponentsOf(side) {
+  return side === 'dawn' ? dusk : dawn;
+}
+
+/** Places everyone at their (current-direction) homes and gives the ball to the kickoff side. */
+function resetPositions() {
+  for (const p of allPlayers) {
+    p.home = formationHomes(p.attackDir)[p.homeIndex];
+    p.x = p.home.x;
+    p.z = p.home.z;
+    p.windup = 0;
+    p.mspeed = 0;
+    p.speedNow = 0;
+    p.cooldown = 0;
+  }
+  resetBall(ball);
+  const taker = teamOf(state.kickoffSide).filter((p) => p.role === 'FWD')[0];
+  taker.x = -taker.attackDir * 0.8;
+  taker.z = -0.5;
+  ball.owner = taker;
+  state.lastTouch = state.kickoffSide;
+  state.graceT = 1;
+}
+
+function setPhase(phase, seconds) {
+  state.phase = phase;
+  state.phaseT = seconds;
+}
+
+function startMatch() {
+  state.score.dawn = 0;
+  state.score.dusk = 0;
+  state.playSeconds = 0;
+  state.kickoffSide = 'dawn';
+  state.secondHalf = false;
+  for (const p of allPlayers) {
+    p.attackDir = p.side === 'dawn' ? 1 : -1;
+    p.stamina = 1;
+  }
+  hud.setScore(0, 0);
+  resetPositions();
+  hud.showBanner('KICK OFF', 'Dawn in orange, Dusk in blue — first to the final whistle', 1.6);
+  audio.whistle(1);
+  setPhase('play', 0);
+  announce('Kick off. Dawn against Dusk.');
+}
+
+/** The pass: the ball slides along the ground to the chosen team-mate's run. */
+function doPass(p) {
+  const mates = teamOf(p.side);
+  const target = choosePassTarget(p, mates, opponentsOf(p.side), p.attackDir);
+  if (!target) {
+    // Nobody on: knock it ahead and chase.
+    kickBall(ball, Math.cos(p.heading), Math.sin(p.heading), 9, 0.4);
+    state.lastTouch = p.side;
+    audio.kick(0.3);
+    return;
+  }
+  const lead = 0.32;
+  const tx = target.x + target.vx * lead;
+  const tz = target.z + target.vz * lead;
+  const dx = tx - ball.x;
+  const dz = tz - ball.z;
+  const dist = Math.hypot(dx, dz);
+  const power = clamp(dist * 1.25 + 7, 9, 23);
+  kickBall(ball, dx / dist, dz / dist, power, 0.35);
+  ball.passTarget = target;
+  state.lastTouch = p.side;
+  state.graceT = 0.55;
+  flashGeo.setFromPoints([
+    new THREE.Vector3(p.x, 0.25, p.z),
+    new THREE.Vector3(target.x, 0.25, target.z),
+  ]);
+  flashT = 0.5;
+  audio.kick(0.35);
+}
+
+/** The shot: aimed across the keeper; the harder it is, the higher it climbs. */
+function doShoot(p, power01) {
+  const goalX = p.attackDir * L;
+  const aimZ = clamp(-ball.z * 0.35 + (rng() - 0.5) * 3.6, -3.05, 3.05);
+  const dx = goalX - ball.x;
+  const dz = aimZ - ball.z;
+  const dist = Math.hypot(dx, dz);
+  const power = 15 + power01 * 17;
+  const lift = 0.7 + power01 * 6.8; // a full-power shot visibly RISES
+  kickBall(ball, dx / dist, dz / dist, power, lift);
+  ball.passTarget = null;
+  state.lastTouch = p.side;
+  p.stamina = Math.max(0, p.stamina - 0.05);
+  audio.kick(power01);
+}
+
+/** The keeper's clearance: long, high, toward a forward's side of halfway. */
+function keeperPunt(p) {
+  const dirZ = (rng() - 0.5) * 0.9;
+  const len = Math.hypot(p.attackDir, dirZ);
+  kickBall(ball, p.attackDir / len, dirZ / len, 23, 7.5);
+  ball.passTarget = null;
+  state.lastTouch = p.side;
+  audio.kick(0.6);
+}
+
+const aiCtx = {
+  ball,
+  rng,
+  dt: 0,
+  pressers: new Set(),
+  opponents: [],
+  doPass,
+  keeperPunt,
+};
+
+/** Steps one player by its intention, with stamina ruling the top end. */
+function stepPlayer(p, dt) {
+  let sp = p.mspeed;
+  if (p.diving) sp = Math.min(sp, SPEED.dive);
+  else if (sp > SPEED.jog) sp = Math.min(sp, SPEED.press * staminaSpeedFactor(p.stamina));
+  const d = Math.hypot(p.mx, p.mz);
+  if (d > 0.01 && sp > 0) {
+    const ux = p.mx / d;
+    const uz = p.mz / d;
+    p.vx = ux * sp;
+    p.vz = uz * sp;
+    p.x += p.vx * dt;
+    p.z += p.vz * dt;
+    p.heading = Math.atan2(p.vz, p.vx);
+    p.speedNow = sp;
+  } else {
+    p.vx = 0;
+    p.vz = 0;
+    p.speedNow = 0;
+  }
+  p.x = clamp(p.x, -L - 2.5, L + 2.5);
+  p.z = clamp(p.z, -W - 1.5, W + 1.5);
+  // Legs: sprinting and pressing burn; jogging breathes back.
+  if (p.speedNow > SPEED.jog + 0.05) {
+    const drain = ball.owner === p ? 0.028 : 0.05;
+    p.stamina = Math.max(0, p.stamina - drain * dt * (p.speedNow / SPEED.press));
+  } else if (p.speedNow <= SPEED.walk) {
+    p.stamina = Math.min(1, p.stamina + 0.05 * dt);
+  } else {
+    p.stamina = Math.min(1, p.stamina + 0.018 * dt);
+  }
+  if (p.cooldown > 0) p.cooldown -= dt;
+}
+
+/** Nobody stands inside anybody else. */
+function separatePlayers() {
+  for (let i = 0; i < allPlayers.length; i++) {
+    for (let j = i + 1; j < allPlayers.length; j++) {
+      const a = allPlayers[i];
+      const b = allPlayers[j];
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 > 0.0001 && d2 < 0.72 * 0.72) {
+        const d = Math.sqrt(d2);
+        const push = ((0.72 - d) / 2) * 0.8;
+        const ux = dx / d;
+        const uz = dz / d;
+        a.x -= ux * push;
+        a.z -= uz * push;
+        b.x += ux * push;
+        b.z += uz * push;
+      }
+    }
+  }
+}
+
+/** The user always steers the Dawn man nearest the ball (the carrier, when it's ours). */
+function pickActive() {
+  let next;
+  if (ball.owner && ball.owner.side === 'dawn') next = ball.owner;
+  else {
+    next = dawn
+      .filter((p) => p.role !== 'GK')
+      .sort((a, b) => Math.hypot(a.x - ball.x, a.z - ball.z) - Math.hypot(b.x - ball.x, b.z - ball.z))[0];
+  }
+  if (next !== state.active) {
+    setActiveRing(state.active, false);
+    state.active = next;
+    setActiveRing(next, true);
+    hud.setActive(`YOU: DAWN ${next.role}`);
+  }
+}
+
+function userControl(p, dt) {
+  const mv = input.moveVector();
+  const sprinting = input.sprint();
+  if (ball.owner === p) {
+    // Charging a shot slows the carrier to a walk: the shot is telegraphed.
+    if (input.shootHeld()) {
+      state.charging = true;
+      state.charge = clamp(state.charge + dt / 0.85, 0, 1);
+      p.mx = mv.x;
+      p.mz = mv.z;
+      p.mspeed = SPEED.walk * 0.55;
+      hud.setPower(state.charge);
+    } else {
+      if (state.charging) {
+        doShoot(p, 0.25 + state.charge * 0.75);
+        state.charging = false;
+        state.charge = 0;
+        hud.setPower(null);
+      }
+      p.mx = mv.x;
+      p.mz = mv.z;
+      p.mspeed = sprinting ? SPEED.press : SPEED.run;
+      if (input.takePass()) doPass(p);
+    }
+  } else {
+    state.charging = false;
+    state.charge = 0;
+    hud.setPower(null);
+    p.mx = mv.x;
+    p.mz = mv.z;
+    p.mspeed = sprinting ? SPEED.press : SPEED.run;
+    if (input.takePass()) tryTackle(p);
+  }
+  if (mv.x !== 0 || mv.z !== 0) p.heading = Math.atan2(mv.z, mv.x);
+}
+
+/** A tackle is a lunge and a coin weighted by freshness: tired legs arrive late. */
+function tryTackle(p) {
+  const carrier = ball.owner;
+  if (!carrier || carrier.side === p.side || p.cooldown > 0) return;
+  const d = Math.hypot(carrier.x - p.x, carrier.z - p.z);
+  p.cooldown = 0.85;
+  if (d < 2.7 && rng() < 0.62 * staminaSpeedFactor(p.stamina)) {
+    ball.owner = p;
+    state.lastTouch = p.side;
+    state.graceT = 0.5;
+    carrier.cooldown = 0.5;
+    audio.kick(0.2);
+  }
+}
+
+/** AI pressing men rob a carrier the same way, when they arrive in time. */
+function aiSteals(dt) {
+  if (!ball.owner || state.graceT > 0) return;
+  const carrier = ball.owner;
+  for (const foe of opponentsOf(carrier.side)) {
+    if (foe.role === 'GK' || foe.cooldown > 0) continue;
+    const d = Math.hypot(foe.x - carrier.x, foe.z - carrier.z);
+    if (d < 1.35 && rng() < dt * 1.5 * staminaSpeedFactor(foe.stamina)) {
+      ball.owner = foe;
+      state.lastTouch = foe.side;
+      state.graceT = 0.5;
+      foe.cooldown = 0.9;
+      carrier.cooldown = 0.4;
+      return;
+    }
+  }
+}
+
+/** A loose ball is claimed by whoever reaches it; a pass by its named receiver. */
+function claimLooseBall() {
+  if (ball.owner) return;
+  if (ball.y > 1.0) return;
+  const speed = Math.hypot(ball.vx, ball.vz);
+  for (const p of allPlayers) {
+    const d = Math.hypot(p.x - ball.x, p.z - ball.z);
+    if (p.role === 'GK') {
+      if (d < 2.3 && speed < 13) {
+        ball.owner = p;
+        p.holdT = 0.9;
+        state.lastTouch = p.side;
+        return;
+      }
+      continue;
+    }
+    if (d < 0.95 && (ball.passTarget === p || speed < 9)) {
+      ball.owner = p;
+      ball.passTarget = null;
+      state.lastTouch = p.side;
+      return;
+    }
+  }
+}
+
+/** The keeper's save: a flying ball that reaches him usually dies in his gloves. */
+function keeperSaves() {
+  if (ball.owner) return false;
+  const speed = Math.hypot(ball.vx, ball.vy, ball.vz);
+  if (speed < 8) return false;
+  for (const side of ['dawn', 'dusk']) {
+    const keeper = teamOf(side).find((p) => p.role === 'GK');
+    const goalX = -keeper.attackDir * L;
+    if (Math.sign(ball.vx) !== Math.sign(goalX - ball.x)) continue;
+    const d = Math.hypot(keeper.x - ball.x, keeper.z - ball.z, 1.2 - ball.y);
+    if (d < 1.5) {
+      if (rng() < 0.74) {
+        // Parried wide and up, away from the rebound.
+        const away = ball.x < 0 ? -1 : 1;
+        kickBall(ball, away * 0.4, ball.z > 0 ? 0.85 : -0.85, 11, 4.5);
+        state.lastTouch = side;
+        audio.save();
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function onGoal(scoringSide) {
+  state.score[scoringSide]++;
+  hud.setScore(state.score.dawn, state.score.dusk);
+  crowd.celebrate();
+  audio.cheer();
+  audio.whistle(1);
+  hud.showBanner('GOAL!', scoringSide === 'dawn' ? 'Dawn find the net!' : 'Dusk find the net!', 2.6);
+  announce(`Goal for ${scoringSide}. ${state.score.dawn} to ${state.score.dusk}.`);
+  state.kickoffSide = scoringSide === 'dawn' ? 'dusk' : 'dawn';
+  setPhase('goal', 3);
+}
+
+function checkGoalAndBounds() {
+  if (ball.owner) return;
+  if (Math.abs(ball.x) > L + 0.2) {
+    if (Math.abs(ball.z) < PITCH.goalWidth / 2 && ball.y < 2.44) {
+      onGoal(ball.x > 0 ? teamAttacking(1) : teamAttacking(-1));
+      return;
+    }
+    // Past the goal line, wide: a goal kick if a defender touched it last off an
+    // attack — simplified: the defending keeper restarts from his box either way,
+    // unless the defence itself put it out, which is a corner for the attackers.
+    const defendingSide = ball.x > 0 ? teamDefending(1) : teamDefending(-1);
+    if (state.lastTouch === defendingSide) {
+      // Corner: nearest attacker takes it from the arc.
+      const attackers = opponentsOf(defendingSide).filter((p) => p.role !== 'GK');
+      const corner = attackers.sort((a, b) => Math.hypot(a.x - ball.x, a.z - ball.z) - Math.hypot(b.x - ball.x, b.z - ball.z))[0];
+      ball.x = Math.sign(ball.x) * (L - 0.8);
+      ball.z = Math.sign(ball.z || 1) * (W - 0.8);
+      ball.y = BALL_R;
+      ball.vx = 0;
+      ball.vz = 0;
+      ball.owner = corner;
+      state.graceT = 0.8;
+    } else {
+      const keeper = teamOf(defendingSide).find((p) => p.role === 'GK');
+      ball.x = keeper.x;
+      ball.z = keeper.z;
+      ball.y = BALL_R;
+      ball.vx = 0;
+      ball.vz = 0;
+      ball.owner = keeper;
+      keeper.holdT = 0.7;
+      state.graceT = 0.8;
+    }
+    return;
+  }
+  if (Math.abs(ball.z) > W + 0.2) {
+    // Throw-in to the side that did not touch it last, at the nearest feet.
+    const side = state.lastTouch === 'dawn' ? 'dusk' : 'dawn';
+    const taker = teamOf(side)
+      .filter((p) => p.role !== 'GK')
+      .sort((a, b) => Math.hypot(a.x - ball.x, a.z - ball.z) - Math.hypot(b.x - ball.x, b.z - ball.z))[0];
+    ball.x = clamp(ball.x, -L + 1, L - 1);
+    ball.z = Math.sign(ball.z) * (W - 0.6);
+    ball.y = BALL_R;
+    ball.vx = 0;
+    ball.vz = 0;
+    ball.owner = taker;
+    state.lastTouch = side;
+    state.graceT = 0.8;
+  }
+}
+
+function teamAttacking(dirSign) {
+  return dawn[0].attackDir === dirSign ? 'dawn' : 'dusk';
+}
+function teamDefending(goalSign) {
+  // The side whose goal stands at x = goalSign * L defends it.
+  return dawn[0].attackDir === -goalSign ? 'dawn' : 'dusk';
+}
+
+function endHalf() {
+  audio.whistle(2);
+  if (state.playSeconds >= HALF_SECONDS * 2 - 0.01) {
+    setPhase('fulltime', 0);
+    const { dawn: d, dusk: u } = state.score;
+    const verdict = d > u ? 'Dawn take the morning!' : u > d ? 'Dusk take the morning!' : 'Honours even at dawn.';
+    hud.showBanner('FULL TIME', `DAWN ${d} — ${u} DUSK · ${verdict} · Press any key to play again`, 0);
+    announce(`Full time. Dawn ${d}, Dusk ${u}.`);
+    return;
+  }
+  hud.showBanner('HALF TIME', `DAWN ${state.score.dawn} — ${state.score.dusk} DUSK · Teams swap ends`, 3);
+  announce('Half time.');
+  setPhase('halftime', 3.2);
+}
+
+function swapEndsAndKickOff() {
+  for (const p of allPlayers) {
+    p.attackDir = -p.attackDir;
+    p.stamina = 1;
+  }
+  state.kickoffSide = state.kickoffSide === 'dawn' ? 'dusk' : 'dawn';
+  resetPositions();
+  audio.whistle(1);
+  setPhase('play', 0);
+}
+
+function updatePlay(dt) {
+  state.playSeconds += dt;
+  if (state.graceT > 0) state.graceT -= dt;
+  const clock = displayClock(state.playSeconds);
+  hud.setClock(clock.half, clock.mm, clock.ss);
+  if (state.playSeconds >= HALF_SECONDS * 2) {
+    endHalf();
+    return;
+  }
+  if (state.playSeconds >= HALF_SECONDS && !state.secondHalf) {
+    state.secondHalf = true;
+    endHalf();
+    return;
+  }
+
+  pickActive();
+
+  // Intentions: the user's player first, then AI for everyone else.
+  const pressersDawn = new Set(twoNearest(dawn, ball).map((p) => p.id));
+  const pressersDusk = new Set(twoNearest(dusk, ball).map((p) => p.id));
+  for (const p of allPlayers) {
+    if (p === state.active && state.phase === 'play') {
+      userControl(p, dt);
+      continue;
+    }
+    aiCtx.dt = dt;
+    aiCtx.pressers = p.side === 'dawn' ? pressersDawn : pressersDusk;
+    aiCtx.opponents = opponentsOf(p.side);
+    controlPlayer(p, aiCtx);
+    // A wound-up shot goes off — if the carrier still has the ball.
+    if (p.windup > 0) {
+      p.windup -= dt;
+      if (p.windup <= 0 && ball.owner === p) doShoot(p, p.shotPower);
+    }
+  }
+  for (const p of allPlayers) stepPlayer(p, dt);
+  separatePlayers();
+  aiSteals(dt);
+  updateBall(ball, dt);
+  if (!keeperSaves()) claimLooseBall();
+  checkGoalAndBounds();
+  hud.setStamina(state.active ? state.active.stamina : 1);
+}
+
+function updateCamera(dt) {
+  const goalX = clamp(ball.x * 0.6, -22, 22);
+  state.camX += (goalX - state.camX) * (1 - Math.exp(-2.4 * dt));
+  camera.position.set(state.camX, 26.5, 39.5);
+  camera.lookAt(state.camX + ball.x * 0.12, 0, ball.z * 0.3);
+}
+
+function renderFrame(dt, elapsed) {
+  for (const p of allPlayers) syncPlayerMesh(p, dt);
+  if (flashT > 0) {
+    flashT -= dt;
+    flashMat.opacity = Math.max(0, flashT / 0.5) * 0.9;
+  } else flashMat.opacity = 0;
+  crowd.update(dt, elapsed);
+  renderer.render(scene, camera);
+}
+
+function frame(now) {
+  const rawDt = Math.min(clock.getDelta(), 0.05);
+  const elapsed = clock.elapsedTime;
+  switch (state.phase) {
+    case 'title':
+      if (input.anyKey()) startMatch();
+      break;
+    case 'play': {
+      // Sub-stepped so a hurried clock (?speed=N) never tunnels the ball.
+      let remaining = rawDt * speedScale;
+      while (remaining > 0 && state.phase === 'play') {
+        const step = Math.min(0.033, remaining);
+        updatePlay(step);
+        remaining -= step;
+      }
+      break;
+    }
+    case 'goal':
+      state.phaseT -= rawDt;
+      for (const p of allPlayers) {
+        p.mspeed = 0;
+        stepPlayer(p, rawDt);
+      }
+      if (Math.abs(ball.x) > L + PITCH.goalDepth - 0.4) {
+        ball.x = Math.sign(ball.x) * (L + PITCH.goalDepth - 0.4);
+        ball.vx = 0;
+        ball.vz = 0;
+      }
+      updateBall(ball, rawDt);
+      if (state.phaseT <= 0) {
+        if (state.playSeconds >= HALF_SECONDS * 2) endHalf();
+        else if (state.playSeconds >= HALF_SECONDS && !state.secondHalf) {
+          state.secondHalf = true;
+          endHalf();
+        } else {
+          resetPositions();
+          setPhase('play', 0);
+        }
+      }
+      break;
+    case 'halftime':
+      state.phaseT -= rawDt;
+      if (state.phaseT <= 0) swapEndsAndKickOff();
+      break;
+    case 'fulltime':
+      if (input.anyKey()) {
+        hud.hideBanner();
+        startMatch();
+      }
+      break;
+  }
+  updateCamera(rawDt);
+  renderFrame(rawDt, elapsed);
+}
+
+// ---------------------------------------------------------------- shot staging
+function stageShot(name) {
+  let shotPose = null;
+  const place = (p, x, z, heading) => {
+    p.x = x;
+    p.z = z;
+    if (heading !== undefined) p.heading = heading;
+  };
+  hud.setScore(0, 0);
+  if (name === 'kickoff') {
+    resetPositions();
+    hud.setClock(1, 0, 0);
+  } else if (name === 'press') {
+    resetPositions();
+    const carrier = dawn.find((p) => p.role === 'FWD' && p.z < 0) || dawn[5];
+    place(carrier, 17, 2.5, 0);
+    ball.owner = carrier;
+    ball.x = carrier.x + 0.62;
+    ball.z = carrier.z;
+    const p1 = dusk.find((p) => p.role === 'MID' && p.z < 0);
+    const p2 = dusk.find((p) => p.role === 'DEF' && p.z > 0);
+    place(p1, 19.6, 0.6, Math.PI);
+    place(p2, 20.4, 5.2, Math.PI);
+    const winger = dawn.find((p) => p.role === 'MID' && p.z > 0);
+    place(winger, 24, 12, 0);
+    flashGeo.setFromPoints([
+      new THREE.Vector3(carrier.x, 0.25, carrier.z),
+      new THREE.Vector3(winger.x, 0.25, winger.z),
+    ]);
+    flashMat.opacity = 0.85;
+    flashT = 99;
+    hud.setClock(1, 23, 41);
+    state.camX = 10;
+  } else if (name === 'goal') {
+    resetPositions();
+    const scorer = dawn.find((p) => p.role === 'FWD' && p.z > 0) || dawn[6];
+    place(scorer, 26, -2, 0);
+    ball.owner = null;
+    ball.x = 31.5;
+    ball.y = 1.7;
+    ball.z = 0.8;
+    const keeper = dusk.find((p) => p.role === 'GK');
+    place(keeper, 33.2, 2.6, Math.PI);
+    hud.setScore(1, 0);
+    hud.setClock(1, 31, 20);
+    hud.showBanner('GOAL!', 'Dawn find the net!', 0);
+    crowd.celebrate();
+    crowd.update(0.1, 0.42);
+    state.camX = 16;
+    shotPose = () => {
+      scorer.limbs.armL.rotation.x = Math.PI;
+      scorer.limbs.armR.rotation.x = Math.PI;
+      keeper.mesh.rotation.z = 0.5;
+    };
+  } else if (name === 'fulltime') {
+    resetPositions();
+    hud.setScore(2, 1);
+    hud.setClock(2, 90, 0);
+    hud.showBanner('FULL TIME', 'DAWN 2 — 1 DUSK · Dawn take the morning!', 0);
+  }
+  for (const p of allPlayers) syncPlayerMesh(p, 0);
+  if (shotPose) shotPose();
+  ball.mesh.position.set(ball.x, ball.y, ball.z);
+  camera.position.set(state.camX, 26.5, 39.5);
+  camera.lookAt(state.camX, 0, 0);
+  let painted = 0;
+  const paint = () => {
+    renderer.render(scene, camera);
+    painted++;
+    if (painted < 2) requestAnimationFrame(paint);
+    else window.__shotReady = true;
+  };
+  requestAnimationFrame(paint);
+}
+
+const clock = new THREE.Clock();
+window.addEventListener('keydown', () => audio.unlock());
+window.addEventListener('mousedown', () => audio.unlock());
+
+if (shotName) {
+  stageShot(shotName);
+} else {
+  resetPositions();
+  hud.showBanner('DAWN PITCH 3D', 'Seven-a-side at sunrise · Press any key to kick off', 0);
+  announce('Dawn Pitch 3D. Press any key to kick off.');
+  renderer.setAnimationLoop(frame);
+}
+
+window.__game = { state, ball, dawn, dusk, startMatch };
