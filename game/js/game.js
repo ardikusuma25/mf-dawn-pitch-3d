@@ -162,7 +162,9 @@ function doPass(p) {
 /** The shot: aimed across the keeper; the harder it is, the higher it climbs. */
 function doShoot(p, power01) {
   const goalX = p.attackDir * L;
-  const aimZ = clamp(-ball.z * 0.35 + (rng() - 0.5) * 3.6, -3.05, 3.05);
+  // Aim for a corner, not the keeper: a firm lean to the far side of the goal.
+  const corner = (rng() < 0.5 ? -1 : 1) * (2.1 + rng() * 0.9);
+  const aimZ = clamp(-ball.z * 0.2 + corner, -3.05, 3.05);
   const dx = goalX - ball.x;
   const dz = aimZ - ball.z;
   const dist = Math.hypot(dx, dz);
@@ -243,10 +245,22 @@ function separatePlayers() {
         const push = ((0.72 - d) / 2) * 0.8;
         const ux = dx / d;
         const uz = dz / d;
-        a.x -= ux * push;
-        a.z -= uz * push;
-        b.x += ux * push;
-        b.z += uz * push;
+        // A keeper holding the ball is rooted: the other man takes the whole push,
+        // so a presser crowding him cannot shove him back over his own line.
+        const aRooted = a.role === 'GK' && ball.owner === a;
+        const bRooted = b.role === 'GK' && ball.owner === b;
+        if (aRooted) {
+          b.x += ux * push * 2;
+          b.z += uz * push * 2;
+        } else if (bRooted) {
+          a.x -= ux * push * 2;
+          a.z -= uz * push * 2;
+        } else {
+          a.x -= ux * push;
+          a.z -= uz * push;
+          b.x += ux * push;
+          b.z += uz * push;
+        }
       }
     }
   }
@@ -255,7 +269,9 @@ function separatePlayers() {
 /** The user always steers the Dawn man nearest the ball (the carrier, when it's ours). */
 function pickActive() {
   let next;
-  if (ball.owner && ball.owner.side === 'dawn') next = ball.owner;
+  // The keeper is never the user's man: when he holds the ball his AI runs the
+  // hold-and-punt, so the user takes the nearest outfielder instead.
+  if (ball.owner && ball.owner.side === 'dawn' && ball.owner.role !== 'GK') next = ball.owner;
   else {
     next = dawn
       .filter((p) => p.role !== 'GK')
@@ -323,11 +339,12 @@ function tryTackle(p) {
 /** AI pressing men rob a carrier the same way, when they arrive in time. */
 function aiSteals(dt) {
   if (!ball.owner || state.graceT > 0) return;
+  if (ball.owner.role === 'GK') return; // a keeper holding the ball cannot be robbed
   const carrier = ball.owner;
   for (const foe of opponentsOf(carrier.side)) {
     if (foe.role === 'GK' || foe.cooldown > 0) continue;
     const d = Math.hypot(foe.x - carrier.x, foe.z - carrier.z);
-    if (d < 1.35 && rng() < dt * 1.5 * staminaSpeedFactor(foe.stamina)) {
+    if (d < 1.35 && rng() < dt * 1.1 * staminaSpeedFactor(foe.stamina)) {
       ball.owner = foe;
       state.lastTouch = foe.side;
       state.graceT = 0.5;
@@ -346,7 +363,7 @@ function claimLooseBall() {
   for (const p of allPlayers) {
     const d = Math.hypot(p.x - ball.x, p.z - ball.z);
     if (p.role === 'GK') {
-      if (d < 2.3 && speed < 13) {
+      if (d < 1.9 && speed < 9) {
         ball.owner = p;
         p.holdT = 0.9;
         state.lastTouch = p.side;
@@ -373,10 +390,10 @@ function keeperSaves() {
     const goalX = -keeper.attackDir * L;
     if (Math.sign(ball.vx) !== Math.sign(goalX - ball.x)) continue;
     const d = Math.hypot(keeper.x - ball.x, keeper.z - ball.z, 1.2 - ball.y);
-    if (d < 1.5) {
-      if (rng() < 0.74) {
-        // Parried wide and up, away from the rebound.
-        const away = ball.x < 0 ? -1 : 1;
+    if (d < 1.25) {
+      if (rng() < 0.62) {
+        // Parried wide, up, and back upfield — never toward his own line.
+        const away = ball.x < 0 ? 1 : -1;
         kickBall(ball, away * 0.4, ball.z > 0 ? 0.85 : -0.85, 11, 4.5);
         state.lastTouch = side;
         audio.save();
@@ -532,7 +549,7 @@ function updatePlay(dt) {
 function updateCamera(dt) {
   const goalX = clamp(ball.x * 0.6, -22, 22);
   state.camX += (goalX - state.camX) * (1 - Math.exp(-2.4 * dt));
-  camera.position.set(state.camX, 26.5, 39.5);
+  camera.position.set(state.camX, 28.5, 43.5);
   camera.lookAt(state.camX + ball.x * 0.12, 0, ball.z * 0.3);
 }
 
@@ -664,7 +681,7 @@ function stageShot(name) {
   for (const p of allPlayers) syncPlayerMesh(p, 0);
   if (shotPose) shotPose();
   ball.mesh.position.set(ball.x, ball.y, ball.z);
-  camera.position.set(state.camX, 26.5, 39.5);
+  camera.position.set(state.camX, 28.5, 43.5);
   camera.lookAt(state.camX, 0, 0);
   let painted = 0;
   const paint = () => {

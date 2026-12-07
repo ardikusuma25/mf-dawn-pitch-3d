@@ -96,9 +96,9 @@ function controlCarrier(p, ctx) {
   if (p.think > 0) return;
   p.think = 0.35 + ctx.rng() * 0.4;
   const dGoal = distanceToGoal(p.x, p.z, p.attackDir);
-  if (dGoal < 15.5) {
-    p.windup = 0.38; // the defence and the keeper get their fair warning
-    p.shotPower = clamp(0.45 + (15.5 - dGoal) / 16, 0.45, 0.95);
+  if (dGoal < 14) {
+    p.windup = 0.45; // the defence and the keeper get their fair warning
+    p.shotPower = clamp(0.45 + (14 - dGoal) / 15, 0.45, 0.95);
   } else if (nearest && nd < 3.6 && ctx.rng() < 0.78) {
     ctx.doPass(p);
   } else if (ctx.rng() < 0.2) {
@@ -126,7 +126,8 @@ function controlKeeper(p, ctx) {
     Math.abs(ball.z) < 9;
   if (shotComing) {
     const t = Math.abs((goalX - ball.x) / ball.vx);
-    const iz = clamp(ball.z + ball.vz * t, -PITCH.goalWidth / 2 - 0.6, PITCH.goalWidth / 2 + 0.6);
+    let iz = clamp(ball.z + ball.vz * t, -PITCH.goalWidth / 2 - 0.6, PITCH.goalWidth / 2 + 0.6);
+    iz = p.z + (iz - p.z) * 0.82; // he reads most of it — a true corner still beats him
     p.diving = Math.abs(iz - p.z) > 1.1;
     seek(p, goalX + p.attackDir * 1.1, iz, p.diving ? SPEED.dive : SPEED.keeper);
     return;

@@ -6,7 +6,7 @@ export const BALL_R = 0.3;
 const GRAVITY = 24;
 const BOUNCE = 0.52;
 const AIR_DRAG = 0.12;
-const ROLL_FRICTION = 1.6;
+const ROLL_FRICTION = 0.55; // a struck shot must still be travelling when it arrives
 
 /** The classic ball painting: white leather, bold black patches. */
 function ballTexture() {
