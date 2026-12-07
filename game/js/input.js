@@ -38,6 +38,10 @@ export function createInput() {
       passQueued = false;
       return was;
     },
+    /** True while a pass press is still queued; reading it does NOT spend it. */
+    peekPass() {
+      return passQueued;
+    },
     anyKey() {
       return keys.size > 0;
     },

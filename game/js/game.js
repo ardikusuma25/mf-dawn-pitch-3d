@@ -37,6 +37,20 @@ const status = document.getElementById('status');
 const L = PITCH.length / 2;
 const W = PITCH.width / 2;
 
+/**
+ * Hands off the controls this long (game seconds), and your man plays on with
+ * the team's brain — carrying, pressing, chasing, supporting — until you
+ * touch a control again. Without it the user's team had no brain at all in
+ * the man who matters most: pickActive makes Dawn's nearest-to-the-ball the
+ * manual player, so the carrier logic never ran for a Dawn attacker and the
+ * pressing logic never ran for a Dawn defender. The pause is short on
+ * purpose: at 0.9 s a presser closed ~7 m while the carrier stood waiting
+ * (measured: 26 possessions lost, 0 shots in a full scripted match); at
+ * 0.35 s he is moving again before the press arrives, and any real keypress
+ * still retakes him instantly.
+ */
+const AI_ASSIST_DELAY = 0.35;
+
 const state = {
   phase: 'title',
   phaseT: 0,
@@ -47,6 +61,10 @@ const state = {
   charge: 0, // 0..1 while Space is held over the ball
   charging: false,
   spaceWas: false,
+  idleT: 0, // game seconds since the user last touched the controls
+  lastSteerAt: -10, // playSeconds when the user last gave a steering input
+  claimAt: -10, // playSeconds when the current ball owner gained the ball
+  prevOwner: null, // last frame's ball owner, for spotting a fresh claim
   graceT: 0, // seconds where a fresh receiver cannot be robbed
   camX: 0,
   lastTouch: 'dawn',
@@ -286,6 +304,9 @@ function pickActive() {
 }
 
 function userControl(p, dt) {
+  // Taking the controls back cancels a shot the AI carrier had wound up:
+  // the telegraph was his, the ball is yours now.
+  if (p.windup > 0) p.windup = 0;
   const mv = input.moveVector();
   const sprinting = input.sprint();
   if (ball.owner === p) {
@@ -341,10 +362,14 @@ function aiSteals(dt) {
   if (!ball.owner || state.graceT > 0) return;
   if (ball.owner.role === 'GK') return; // a keeper holding the ball cannot be robbed
   const carrier = ball.owner;
+  // The user's carrier is robbed a little more slowly than an AI carrier: an AI
+  // carrier escapes pressure by passing (0.78 under a close presser), while the
+  // user's man must survive his own telegraphed charge — 1.1 there was a wall.
+  const robRate = carrier === state.active ? 0.7 : 1.1;
   for (const foe of opponentsOf(carrier.side)) {
     if (foe.role === 'GK' || foe.cooldown > 0) continue;
     const d = Math.hypot(foe.x - carrier.x, foe.z - carrier.z);
-    if (d < 1.35 && rng() < dt * 1.1 * staminaSpeedFactor(foe.stamina)) {
+    if (d < 1.35 && rng() < dt * robRate * staminaSpeedFactor(foe.stamina)) {
       ball.owner = foe;
       state.lastTouch = foe.side;
       state.graceT = 0.5;
@@ -521,13 +546,40 @@ function updatePlay(dt) {
     return;
   }
 
+  // Is the user steering right now? Any control — a run key, sprint, a held
+  // shot, a queued pass — counts; silence for AI_ASSIST_DELAY hands the Dawn
+  // carrier over to the same carrier brain every AI attacker plays with.
+  const mvNow = input.moveVector();
+  const steeringNow =
+    mvNow.x !== 0 || mvNow.z !== 0 || input.sprint() || input.shootHeld() || input.peekPass();
+  state.idleT = steeringNow ? 0 : state.idleT + dt;
+  if (steeringNow) state.lastSteerAt = state.playSeconds;
+  if (ball.owner !== state.prevOwner) {
+    state.prevOwner = ball.owner;
+    if (ball.owner) state.claimAt = state.playSeconds;
+  }
+
   pickActive();
+  // Hands off the controls, and your man plays with the team's brain — not
+  // just carrying: pressing, chasing loose balls and supporting too, until
+  // you touch a control again. The carrier-only version of this assist left
+  // a statue behind: the active man is by definition Dawn's nearest to the
+  // ball, so with the ball loose or Dusk's, Dawn's most important defender
+  // stood frozen (measured, zero-input match: Dawn 0 goals / 2 shots against
+  // Dusk 6 / 23 — the leak was the frozen presser, not the carrier).
+  // The quiet test: no steering for AI_ASSIST_DELAY — or, for a fresh claim
+  // the user never steered into, no wait at all: a man who wins the ball
+  // while your hands are already off it must not stand frozen in the crowd
+  // he won it from (measured: that freeze is where Dawn possessions died).
+  const handsOff =
+    state.idleT >= AI_ASSIST_DELAY ||
+    (ball.owner !== null && ball.owner === state.active && state.lastSteerAt <= state.claimAt + 0.001);
 
   // Intentions: the user's player first, then AI for everyone else.
   const pressersDawn = new Set(twoNearest(dawn, ball).map((p) => p.id));
   const pressersDusk = new Set(twoNearest(dusk, ball).map((p) => p.id));
   for (const p of allPlayers) {
-    if (p === state.active && state.phase === 'play') {
+    if (p === state.active && state.phase === 'play' && !handsOff) {
       userControl(p, dt);
       continue;
     }
