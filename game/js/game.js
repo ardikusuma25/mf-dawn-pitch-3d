@@ -711,23 +711,37 @@ function stageShot(name) {
   } else if (name === 'goal') {
     resetPositions();
     const scorer = dawn.find((p) => p.role === 'FWD' && p.z > 0) || dawn[6];
-    place(scorer, 26, -2, 0);
+    place(scorer, 26.5, -1.2, 0);
+    const partner = dawn.find((p) => p.role === 'FWD' && p !== scorer);
+    if (partner) place(partner, 22.5, 3.4, 0);
     ball.owner = null;
-    ball.x = 31.5;
-    ball.y = 1.7;
-    ball.z = 0.8;
+    // The ball is staged at the top of its rise, just under the bar and
+    // beyond the keeper: higher and deeper than the first staging (31.5 /
+    // 1.7 m), where it sat at the diving keeper's hands and the "rising
+    // shot" did not read.
+    ball.x = 33.0;
+    ball.y = 2.1;
+    ball.z = 0.7;
     const keeper = dusk.find((p) => p.role === 'GK');
-    place(keeper, 33.2, 2.6, Math.PI);
+    place(keeper, 33.0, 2.2, Math.PI);
     hud.setScore(1, 0);
     hud.setClock(1, 31, 20);
     hud.showBanner('GOAL!', 'Dawn find the net!', 0);
-    crowd.celebrate();
-    crowd.update(0.1, 0.42);
-    state.camX = 16;
+    crowd.celebratePose();
+    state.camX = 19;
     shotPose = () => {
       scorer.limbs.armL.rotation.x = Math.PI;
       scorer.limbs.armR.rotation.x = Math.PI;
-      keeper.mesh.rotation.z = 0.5;
+      if (partner) {
+        partner.limbs.armL.rotation.x = Math.PI;
+        partner.limbs.armR.rotation.x = Math.PI;
+      }
+      // Fully airborne, fully stretched: rolled to near-horizontal and
+      // lifted off the turf, so the dive passes UNDER the ball's line.
+      // (A first staging at 1.05 rad still read as an upright lean in the
+      // rendered shot; 1.35 rad is what makes the body read as a dive.)
+      keeper.mesh.rotation.z = 1.35;
+      keeper.mesh.position.y = 0.65;
     };
   } else if (name === 'fulltime') {
     resetPositions();

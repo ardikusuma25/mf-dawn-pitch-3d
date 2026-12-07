@@ -178,6 +178,24 @@ function buildCrowd(scene) {
     celebrate() {
       party = 3;
     },
+    /**
+     * Freeze the whole crowd at the peak of one shared jump, for the staged
+     * goal screenshot. The live celebration gives every fan a random phase,
+     * which reads as scattered bobbing — half the stand is seated at any
+     * instant. Here every fan is airborne at nearly the same height (a small
+     * two-step alternation keeps it from looking stamped), so the stand
+     * reads as one crowd reacting together.
+     */
+    celebratePose() {
+      const d = new THREE.Object3D();
+      for (let k = 0; k < fans.length; k++) {
+        const f = fans[k];
+        d.position.set(f.x, f.y + 0.4 + (k % 2) * 0.06, f.z);
+        d.updateMatrix();
+        inst.setMatrixAt(k, d.matrix);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+    },
     update(dt, elapsed) {
       if (party <= 0) return;
       party -= dt;
