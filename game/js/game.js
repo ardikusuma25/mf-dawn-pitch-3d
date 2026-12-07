@@ -14,7 +14,7 @@ import { createAudio } from './audio.js';
 import { createHud } from './hud.js';
 import { controlPlayer, twoNearest, SPEED } from './ai.js';
 import {
-  PITCH, HALF_SECONDS, clamp, createRng, displayClock, formationHomes, choosePassTarget, staminaSpeedFactor,
+  PITCH, HALF_SECONDS, clamp, createRng, displayClock, formationHomes, choosePassTarget, staminaSpeedFactor, goalCrossing,
 } from './logic.js';
 
 const params = new URLSearchParams(window.location.search);
@@ -416,13 +416,17 @@ function onGoal(scoringSide) {
   setPhase('goal', 3);
 }
 
-function checkGoalAndBounds() {
+function checkGoalAndBounds(prevBallX) {
   if (ball.owner) return;
+  // A goal only when the ball crosses the line from the field side, between the
+  // posts and under the bar. A ball already behind the line — shot from behind
+  // the net, say — is just out of play, never a goal.
+  const crossed = goalCrossing(prevBallX, ball.x, ball.z, ball.y);
+  if (crossed !== 0) {
+    onGoal(teamAttacking(crossed));
+    return;
+  }
   if (Math.abs(ball.x) > L + 0.2) {
-    if (Math.abs(ball.z) < PITCH.goalWidth / 2 && ball.y < 2.44) {
-      onGoal(ball.x > 0 ? teamAttacking(1) : teamAttacking(-1));
-      return;
-    }
     // Past the goal line, wide: a goal kick if a defender touched it last off an
     // attack — simplified: the defending keeper restarts from his box either way,
     // unless the defence itself put it out, which is a corner for the attackers.
@@ -540,9 +544,10 @@ function updatePlay(dt) {
   for (const p of allPlayers) stepPlayer(p, dt);
   separatePlayers();
   aiSteals(dt);
+  const prevBallX = ball.x; // where the ball was before this step: goal law needs it
   updateBall(ball, dt);
   if (!keeperSaves()) claimLooseBall();
-  checkGoalAndBounds();
+  checkGoalAndBounds(prevBallX);
   hud.setStamina(state.active ? state.active.stamina : 1);
 }
 

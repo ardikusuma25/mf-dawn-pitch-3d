@@ -101,3 +101,19 @@ export function choosePassTarget(carrier, teammates, opponents, attackDir) {
 export function distanceToGoal(x, z, attackDir) {
   return Math.hypot(PITCH.length / 2 - x * attackDir, z);
 }
+
+/**
+ * Did the ball just score? A goal counts only when the ball CROSSES a goal line
+ * from the field side — between the posts and under the bar (2.44 m). A ball that
+ * was already behind the line (released there, or dribbled round the back of the
+ * net) can never score, however it moves afterwards. `prevX` is the ball's x
+ * before this step, `x` its x now. Returns 1 for the +x goal, -1 for the -x
+ * goal, 0 for no goal.
+ */
+export function goalCrossing(prevX, x, z, y) {
+  const L = PITCH.length / 2;
+  if (Math.abs(z) >= PITCH.goalWidth / 2 || y >= 2.44) return 0;
+  if (prevX <= L && x > L) return 1;
+  if (prevX >= -L && x < -L) return -1;
+  return 0;
+}

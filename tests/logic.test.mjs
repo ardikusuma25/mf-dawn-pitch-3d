@@ -8,6 +8,7 @@ import {
   displayClock,
   choosePassTarget,
   formationHomes,
+  goalCrossing,
   PITCH,
 } from '../game/js/logic.js';
 
@@ -69,4 +70,26 @@ test('choosePassTarget never picks the carrier and returns null with no teammate
   const carrier = { x: 0, z: 0, id: 'me' };
   assert.equal(choosePassTarget(carrier, [carrier], [], 1), null);
   assert.equal(choosePassTarget(carrier, [], [], 1), null);
+});
+
+test('goalCrossing counts a ball that crosses the line from the field side, between the posts, under the bar', () => {
+  const L = PITCH.length / 2;
+  assert.equal(goalCrossing(L - 0.4, L + 0.3, 0, 1.1), 1, 'crossing into the +x goal counts');
+  assert.equal(goalCrossing(-L + 0.4, -L - 0.3, -1.5, 0.6), -1, 'crossing into the -x goal counts');
+  assert.equal(goalCrossing(L, L + 0.3, 3.6, 2.43), 1, 'just inside the post and just under the bar still counts');
+});
+
+test('goalCrossing refuses a ball that was already behind the line', () => {
+  const L = PITCH.length / 2;
+  assert.equal(goalCrossing(L + 2.2, L + 0.4, 0, 1.0), 0, 'released from behind the +x line: no goal');
+  assert.equal(goalCrossing(-L - 2.2, -L - 0.4, 0, 1.0), 0, 'released from behind the -x line: no goal');
+  assert.equal(goalCrossing(L + 2.2, L - 3, 0, 1.0), 0, 'coming back into the field is not a goal either');
+});
+
+test('goalCrossing refuses wide, high, and non-crossing balls', () => {
+  const L = PITCH.length / 2;
+  assert.equal(goalCrossing(L - 0.4, L + 0.3, PITCH.goalWidth / 2 + 0.4, 1.0), 0, 'wide of the post');
+  assert.equal(goalCrossing(L - 0.4, L + 0.3, 0, 2.44), 0, 'over the bar');
+  assert.equal(goalCrossing(L - 3, L - 0.5, 0, 1.0), 0, 'still in the field');
+  assert.equal(goalCrossing(L + 0.5, L + 1.2, 0, 1.0), 0, 'already past the line, travelling deeper');
 });
