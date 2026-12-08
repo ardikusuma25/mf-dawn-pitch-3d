@@ -17,6 +17,27 @@ import { controlPlayer, twoNearest, SPEED } from './ai.js';
 import {
   PITCH, HALF_SECONDS, clamp, createRng, displayClock, formationHomes, choosePassTarget, staminaSpeedFactor, goalCrossing,
 } from './logic.js';
+import {
+  createMatchStats, recordShot, recordOnTarget, recordPass, recordSave, addPossession, possessionPercents,
+} from './stats.js';
+
+/**
+ * The three difficulties: multipliers on the AI's existing parameters only —
+ * overall AI pace (speed), how hard the two pressers close (press), how fast
+ * the keepers react (keeper). Pro is 1.0 everywhere: the match exactly as it
+ * played before difficulties existed. Nothing structural reads these numbers.
+ */
+const DIFFICULTIES = {
+  casual: { speed: 0.88, press: 0.85, keeper: 0.85 },
+  pro: { speed: 1, press: 1, keeper: 1 },
+  legend: { speed: 1.1, press: 1.15, keeper: 1.12 },
+};
+let difficultyName = 'pro';
+let difficulty = DIFFICULTIES.pro;
+
+/** The match ledger (stats.js) and the shot still waiting for its verdict. */
+let stats = createMatchStats();
+let pendingShot = null; // side whose struck shot has not landed anywhere yet
 
 const params = new URLSearchParams(window.location.search);
 const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
@@ -126,6 +147,28 @@ function announce(msg) {
   status.textContent = msg;
 }
 
+/** The statistics strip's one line: every number Dawn first, Dusk second. */
+function statsLine() {
+  const pct = possessionPercents(stats);
+  const d = stats.dawn;
+  const u = stats.dusk;
+  return `SHOTS ${d.shots}–${u.shots} · ON TARGET ${d.onTarget}–${u.onTarget} · BALL ${pct.dawn}%–${pct.dusk}% · PASSES ${d.passes}–${u.passes} · SAVES ${d.saves}–${u.saves}`;
+}
+
+/** The full-time panel's rows, from the same ledger as the strip. */
+function statsRows() {
+  const pct = possessionPercents(stats);
+  const d = stats.dawn;
+  const u = stats.dusk;
+  return [
+    ['Shots', String(d.shots), String(u.shots)],
+    ['On target', String(d.onTarget), String(u.onTarget)],
+    ['Possession', `${pct.dawn}%`, `${pct.dusk}%`],
+    ['Passes completed', String(d.passes), String(u.passes)],
+    ['Saves', String(d.saves), String(u.saves)],
+  ];
+}
+
 function teamOf(side) {
   return side === 'dawn' ? dawn : dusk;
 }
@@ -165,13 +208,20 @@ function startMatch() {
   state.playSeconds = 0;
   state.kickoffSide = 'dawn';
   state.secondHalf = false;
+  stats = createMatchStats();
+  pendingShot = null;
   for (const p of allPlayers) {
     p.attackDir = p.side === 'dawn' ? 1 : -1;
     p.stamina = 1;
   }
   hud.setScore(0, 0);
+  hud.hideMenu();
+  hud.hideStatsPanel();
+  hud.setStatsVisible(true);
+  hud.setStatsLine(statsLine());
   resetPositions();
   hud.showBanner('KICK OFF', 'Dawn in orange, Dusk in blue — first to the final whistle', 1.6);
+  hud.pushEvent(`KICK OFF — Dawn vs Dusk, ${difficultyName.toUpperCase()} difficulty`);
   audio.whistle(1);
   setPhase('play', 0);
   announce('Kick off. Dawn against Dusk.');
@@ -179,6 +229,7 @@ function startMatch() {
 
 /** The pass: the ball slides along the ground to the chosen team-mate's run. */
 function doPass(p) {
+  pendingShot = null; // a fresh kick supersedes any shot still in flight
   const mates = teamOf(p.side);
   const target = choosePassTarget(p, mates, opponentsOf(p.side), p.attackDir);
   if (!target) {
@@ -223,10 +274,16 @@ function doShoot(p, power01) {
   state.lastTouch = p.side;
   p.stamina = Math.max(0, p.stamina - 0.05);
   audio.kick(power01);
+  // The ledger notes the attempt now; whether it was on target is decided
+  // when the ball lands — a goal or a keeper's parry says yes, anything
+  // else (a claim, a deflection, out of play) quietly closes the account.
+  recordShot(stats, p.side);
+  pendingShot = p.side;
 }
 
 /** The keeper's clearance: long, high, toward a forward's side of halfway. */
 function keeperPunt(p) {
+  pendingShot = null; // a fresh kick supersedes any shot still in flight
   const dirZ = (rng() - 0.5) * 0.9;
   const len = Math.hypot(p.attackDir, dirZ);
   kickBall(ball, p.attackDir / len, dirZ / len, 23, 7.5);
@@ -243,13 +300,32 @@ const aiCtx = {
   opponents: [],
   doPass,
   keeperPunt,
+  diff: difficulty,
 };
+
+/** Switches the difficulty in force; the menu and the 1/2/3 keys both land here. */
+function setDifficulty(name) {
+  if (!DIFFICULTIES[name]) return;
+  difficultyName = name;
+  difficulty = DIFFICULTIES[name];
+  aiCtx.diff = difficulty;
+  hud.markDifficulty(name);
+}
+hud.onDifficulty((name) => setDifficulty(name));
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Digit1') setDifficulty('casual');
+  else if (e.code === 'Digit2') setDifficulty('pro');
+  else if (e.code === 'Digit3') setDifficulty('legend');
+});
 
 /** Steps one player by its intention, with stamina ruling the top end. */
 function stepPlayer(p, dt) {
   let sp = p.mspeed;
-  if (p.diving) sp = Math.min(sp, SPEED.dive);
-  else if (sp > SPEED.jog) sp = Math.min(sp, SPEED.press * staminaSpeedFactor(p.stamina));
+  // The difficulty scales the caps for AI-driven players only (p.aiDriven is
+  // set in the intention loop): at Pro every multiplier is 1 and these caps
+  // are the original numbers, and the user's own legs are never scaled.
+  if (p.diving) sp = Math.min(sp, SPEED.dive * (p.aiDriven ? difficulty.keeper : 1));
+  else if (sp > SPEED.jog) sp = Math.min(sp, SPEED.press * (p.aiDriven ? difficulty.press : 1) * staminaSpeedFactor(p.stamina));
   const d = Math.hypot(p.mx, p.mz);
   if (d > 0.01 && sp > 0) {
     const ux = p.mx / d;
@@ -427,6 +503,8 @@ function claimLooseBall() {
       continue;
     }
     if (d < 0.95 && (ball.passTarget === p || speed < 9)) {
+      // The named receiver getting there is a completed pass for his team.
+      if (ball.passTarget === p) recordPass(stats, p.side);
       ball.owner = p;
       ball.passTarget = null;
       state.lastTouch = p.side;
@@ -452,6 +530,14 @@ function keeperSaves() {
         kickBall(ball, away * 0.4, ball.z > 0 ? 0.85 : -0.85, 11, 4.5);
         state.lastTouch = side;
         audio.save();
+        // A parry means the shot was on target and the keeper saved it —
+        // unless the "shot" was his own team's, which closes uncounted.
+        if (pendingShot && pendingShot !== side) {
+          recordOnTarget(stats, pendingShot);
+          recordSave(stats, side);
+          hud.pushEvent(`SAVED — the ${side === 'dawn' ? 'Dawn' : 'Dusk'} keeper parries it away!`);
+        }
+        pendingShot = null;
         return true;
       }
     }
@@ -460,12 +546,17 @@ function keeperSaves() {
 }
 
 function onGoal(scoringSide) {
+  // A goal is the clearest on-target verdict a pending shot can get.
+  if (pendingShot === scoringSide) recordOnTarget(stats, scoringSide);
+  pendingShot = null;
   state.score[scoringSide]++;
   hud.setScore(state.score.dawn, state.score.dusk);
   crowd.celebrate();
   audio.cheer();
   audio.whistle(1);
   hud.showBanner('GOAL!', scoringSide === 'dawn' ? 'Dawn find the net!' : 'Dusk find the net!', 2.6);
+  hud.setStatsLine(statsLine()); // play pauses for the celebration; keep the strip current
+  hud.pushEvent(`GOAL — ${scoringSide === 'dawn' ? 'Dawn' : 'Dusk'} find the net! Dawn ${state.score.dawn}–${state.score.dusk} Dusk`);
   announce(`Goal for ${scoringSide}. ${state.score.dawn} to ${state.score.dusk}.`);
   state.kickoffSide = scoringSide === 'dawn' ? 'dusk' : 'dawn';
   setPhase('goal', 3);
@@ -542,10 +633,13 @@ function endHalf() {
     const { dawn: d, dusk: u } = state.score;
     const verdict = d > u ? 'Dawn take the morning!' : u > d ? 'Dusk take the morning!' : 'Honours even at dawn.';
     hud.showBanner('FULL TIME', `DAWN ${d} — ${u} DUSK · ${verdict} · Press any key to play again`, 0);
+    hud.showStatsPanel(statsRows());
+    hud.pushEvent(`FULL TIME — Dawn ${d}–${u} Dusk. ${verdict}`);
     announce(`Full time. Dawn ${d}, Dusk ${u}.`);
     return;
   }
   hud.showBanner('HALF TIME', `DAWN ${state.score.dawn} — ${state.score.dusk} DUSK · Teams swap ends`, 3);
+  hud.pushEvent(`HALF TIME — Dawn ${state.score.dawn}–${state.score.dusk} Dusk`);
   announce('Half time.');
   setPhase('halftime', 3.2);
 }
@@ -563,6 +657,9 @@ function swapEndsAndKickOff() {
 
 function updatePlay(dt) {
   state.playSeconds += dt;
+  // Possession is simply whose feet the ball is at, second by second.
+  if (ball.owner) addPossession(stats, ball.owner.side, dt);
+  hud.setStatsLine(statsLine());
   if (state.graceT > 0) state.graceT -= dt;
   const clock = displayClock(state.playSeconds);
   hud.setClock(clock.half, clock.mm, clock.ss);
@@ -610,9 +707,11 @@ function updatePlay(dt) {
   const pressersDusk = new Set(twoNearest(dusk, ball).map((p) => p.id));
   for (const p of allPlayers) {
     if (p === state.active && state.phase === 'play' && !handsOff) {
+      p.aiDriven = false;
       userControl(p, dt);
       continue;
     }
+    p.aiDriven = true;
     aiCtx.dt = dt;
     aiCtx.pressers = p.side === 'dawn' ? pressersDawn : pressersDusk;
     aiCtx.opponents = opponentsOf(p.side);
@@ -631,6 +730,9 @@ function updatePlay(dt) {
   recordTrail();
   if (!keeperSaves()) claimLooseBall();
   checkGoalAndBounds(prevBallX);
+  // Any claim ends a pending shot without a verdict: it was blocked,
+  // deflected or gathered — not on target, not a save, just over.
+  if (ball.owner) pendingShot = null;
   hud.setStamina(state.active ? state.active.stamina : 1);
 }
 
@@ -750,6 +852,8 @@ function stageShot(name) {
   if (name === 'kickoff') {
     resetPositions();
     hud.setClock(1, 0, 0);
+    // The cover is the menu: the three difficulties on show, PRO selected.
+    hud.showMenu(difficultyName);
     camPos = [0, 30, 47];
     camLook = [0, 0, 0];
   } else if (name === 'press') {
@@ -812,6 +916,7 @@ function stageShot(name) {
     hud.setScore(1, 0);
     hud.setClock(1, 31, 20);
     hud.showBanner('GOAL!', 'Dawn find the net!', 0);
+    hud.pushEvent('GOAL — Dawn find the net! Dawn 1–0 Dusk');
     crowd.celebratePose();
     state.camX = 19;
     // In close on the goal mouth: the rising ball, the diving keeper and the
@@ -837,6 +942,21 @@ function stageShot(name) {
     hud.setScore(2, 1);
     hud.setClock(2, 90, 0);
     hud.showBanner('FULL TIME', 'DAWN 2 — 1 DUSK · Dawn take the morning!', 0);
+    // A plausible finished ledger, counted through the same pure recorders
+    // a live match uses, so the panel shows the real table's shape.
+    stats = createMatchStats();
+    for (let i = 0; i < 7; i++) recordShot(stats, 'dawn');
+    for (let i = 0; i < 5; i++) recordShot(stats, 'dusk');
+    for (let i = 0; i < 4; i++) recordOnTarget(stats, 'dawn');
+    for (let i = 0; i < 3; i++) recordOnTarget(stats, 'dusk');
+    for (let i = 0; i < 38; i++) recordPass(stats, 'dawn');
+    for (let i = 0; i < 31; i++) recordPass(stats, 'dusk');
+    for (let i = 0; i < 2; i++) recordSave(stats, 'dawn');
+    for (let i = 0; i < 3; i++) recordSave(stats, 'dusk');
+    addPossession(stats, 'dawn', 125);
+    addPossession(stats, 'dusk', 115);
+    hud.showStatsPanel(statsRows());
+    hud.pushEvent('FULL TIME — Dawn 2–1 Dusk. Dawn take the morning!');
     camPos = [0, 30, 47];
     camLook = [0, 0, 0];
   }
@@ -864,9 +984,27 @@ if (shotName) {
   stageShot(shotName);
 } else {
   resetPositions();
-  hud.showBanner('DAWN PITCH 3D', 'Seven-a-side at sunrise · Press any key to kick off', 0);
-  announce('Dawn Pitch 3D. Press any key to kick off.');
+  hud.showMenu(difficultyName);
+  announce('Dawn Pitch 3D. Pick a difficulty, or press any key to kick off.');
   renderer.setAnimationLoop(frame);
 }
 
-window.__game = { state, ball, dawn, dusk, startMatch, trail };
+window.__game = {
+  state,
+  ball,
+  dawn,
+  dusk,
+  startMatch,
+  trail,
+  setDifficulty,
+  DIFFICULTIES,
+  get stats() {
+    return stats;
+  },
+  get difficultyName() {
+    return difficultyName;
+  },
+  get difficulty() {
+    return difficulty;
+  },
+};

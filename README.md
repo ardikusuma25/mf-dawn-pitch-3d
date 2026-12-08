@@ -10,4 +10,16 @@ You steer the Dawn player nearest the ball (a yellow ring marks him, and control
 
 A match is two halves of two minutes shown as a 90-minute clock: kick-off, goals with a banner and a roaring crowd, half time with ends swapped, and a full-time result screen. Throw-ins, corners and goal kicks restart play where they should. All sound — whistle, boot, crowd — is synthesised with WebAudio; there are no audio files.
 
-The source is split one job per file under `game/js/`: `pitch.js` builds the world, `players.js` the footballers, `ball.js` the ball, `ai.js` every decision, `input.js` the controls, `audio.js` the sounds, `hud.js` the display, `logic.js` the pure rules (seeded RNG, formations, the clock, pass choice — unit-tested in `tests/`), and `game.js` runs the match. Run it locally with `node serve.ts`, hand it in with `node main.ts`. For screenshots and tests the game accepts `?seed=N` (a fixed match), `?speed=N` (a hurried clock) and `?shot=kickoff|press|goal|fulltime` (one staged still scene).
+The systems on show, all of them live in every match:
+
+- **7v7 football** — two full seven-a-side teams, formations, throw-ins, corners and goal kicks.
+- **Two-man press** — the two nearest defenders close the carrier together; tired legs arrive a step late.
+- **Through-balls** — passes are led into the receiver's run, down a passing lane that flashes bright.
+- **Charged rising shots** — hold to charge, with a power meter on the HUD panel and a bar over the shooter's head; a full-power shot visibly rises, and its flight is drawn as a trail of ghost balls.
+- **Stamina** — sprinting and pressing burn the bar; recovery is slower than the burn.
+- **Diving keepers** — both keepers track the ball across the mouth and dive at what they can reach.
+- **Live match statistics** — shots, shots on target, possession, completed passes and saves counted as they happen in a strip at the top right, and a full statistics panel for both teams at full time.
+- **Three difficulties** — Casual, Pro and Legend on the title menu (keys 1/2/3 or a click); they scale only the AI's pace, pressing and keeper reactions, and Pro is the original match, multiplier 1.0.
+- **Match-event ticker** — goals, saves, half time and full time announced in a line along the bottom as they happen.
+
+The source is split one job per file under `game/js/`: `pitch.js` builds the world, `players.js` the footballers, `ball.js` the ball, `ai.js` every decision, `input.js` the controls, `audio.js` the sounds, `hud.js` the display, `trail.js` the shot trail, `stats.js` the pure match-statistics ledger, `logic.js` the pure rules (seeded RNG, formations, the clock, pass choice — unit-tested in `tests/`), and `game.js` runs the match. Run it locally with `node serve.ts`, hand it in with `node main.ts`. For screenshots and tests the game accepts `?seed=N` (a fixed match), `?speed=N` (a hurried clock) and `?shot=kickoff|press|goal|fulltime` (one staged still scene).

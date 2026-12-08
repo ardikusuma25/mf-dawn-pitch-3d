@@ -1,7 +1,9 @@
 // The heads-up display is plain DOM over the canvas: a scoreboard with the clock,
 // the controlled player's stamina bar, the shot-power meter that makes a charged
-// shot telegraphed, and a big centre banner for goals and the whistle moments.
-// index.html owns the elements; this file only writes into them.
+// shot telegraphed, a big centre banner for goals and the whistle moments, a
+// one-line statistics strip while play runs, an event ticker along the bottom,
+// the full-time statistics panel, and the title menu with its three difficulty
+// levels. index.html owns the elements; this file only writes into them.
 export function createHud() {
   const el = (id) => document.getElementById(id);
   const score = el('hud-score');
@@ -14,7 +16,14 @@ export function createHud() {
   const powerFill = el('hud-power-fill');
   const staminaFill = el('hud-stamina-fill');
   const activeName = el('hud-active');
+  const statsStrip = el('hud-stats');
+  const ticker = el('hud-ticker');
+  const statsPanel = el('hud-stats-panel');
+  const statsRows = el('hud-stats-rows');
+  const menu = el('menu');
+  const menuButtons = [...menu.querySelectorAll('[data-difficulty]')];
   let bannerTimer = null;
+  let lastStatsLine = null;
 
   return {
     setScore(dawn, dusk) {
@@ -51,6 +60,61 @@ export function createHud() {
     },
     setActive(text) {
       activeName.textContent = text;
+    },
+    /** The live statistics strip (top right); hidden until a match is running. */
+    setStatsVisible(visible) {
+      statsStrip.classList.toggle('show', visible);
+      if (!visible) lastStatsLine = null;
+    },
+    /** One compact line of match numbers, Dawn first, Dusk second. */
+    setStatsLine(text) {
+      if (text === lastStatsLine) return;
+      lastStatsLine = text;
+      statsStrip.textContent = text;
+    },
+    /** The event ticker: the latest thing that happened, in words. */
+    pushEvent(text) {
+      ticker.textContent = text;
+      ticker.classList.add('show');
+    },
+    /** The full-time statistics panel: rows of [label, dawnValue, duskValue]. */
+    showStatsPanel(rows) {
+      statsRows.replaceChildren();
+      for (const [label, dawnValue, duskValue] of rows) {
+        const row = document.createElement('div');
+        row.className = 'srow';
+        const d = document.createElement('span');
+        d.className = 'sv dawn';
+        d.textContent = dawnValue;
+        const l = document.createElement('span');
+        l.className = 'sl';
+        l.textContent = label;
+        const u = document.createElement('span');
+        u.className = 'sv dusk';
+        u.textContent = duskValue;
+        row.append(d, l, u);
+        statsRows.append(row);
+      }
+      statsPanel.classList.add('show');
+    },
+    hideStatsPanel() {
+      statsPanel.classList.remove('show');
+    },
+    /** The title menu; `selected` names the difficulty in force. */
+    showMenu(selected) {
+      for (const b of menuButtons) b.classList.toggle('selected', b.dataset.difficulty === selected);
+      menu.classList.add('show');
+    },
+    hideMenu() {
+      menu.classList.remove('show');
+    },
+    /** Marks a different difficulty as the one in force, menu open or not. */
+    markDifficulty(selected) {
+      for (const b of menuButtons) b.classList.toggle('selected', b.dataset.difficulty === selected);
+    },
+    /** Clicks on the menu's difficulty buttons reach `fn(name)`. */
+    onDifficulty(fn) {
+      for (const b of menuButtons) b.addEventListener('click', () => fn(b.dataset.difficulty));
     },
   };
 }

@@ -4,6 +4,12 @@
 // a shifted shape; everyone else hunts space; keepers track the ball across their
 // mouth and dive at shots. Movement is only an intention (mx, mz, mspeed) —
 // game.js steps it, with stamina having the final say on how fast legs move.
+//
+// The match difficulty (ctx.diff) only scales the speeds chosen below: overall
+// AI pace (speed), how hard the two pressers close (press), and how fast the
+// keepers react (keeper). Pro is 1.0 everywhere — the match exactly as it was
+// before difficulties existed. No decision in this file reads the difficulty;
+// it never changes WHAT a player chooses, only how fast he carries it out.
 import { PITCH, clamp, distanceToGoal } from './logic.js';
 
 export const SPEED = {
@@ -16,6 +22,9 @@ export const SPEED = {
 };
 
 const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+
+/** The difficulty multipliers in force, Pro (all 1.0) when ctx carries none. */
+const diffOf = (ctx) => ctx.diff ?? { speed: 1, press: 1, keeper: 1 };
 
 function seek(p, tx, tz, speed) {
   p.mx = tx - p.x;
@@ -91,7 +100,7 @@ function controlCarrier(p, ctx) {
     tz += (p.z - nearest.z) * 0.9;
     tx = p.x + p.attackDir * 8;
   }
-  seek(p, tx, tz, nd < 5 ? SPEED.run : SPEED.jog);
+  seek(p, tx, tz, (nd < 5 ? SPEED.run : SPEED.jog) * diffOf(ctx).speed);
   p.think -= ctx.dt;
   if (p.think > 0) return;
   p.think = 0.35 + ctx.rng() * 0.4;
@@ -129,12 +138,12 @@ function controlKeeper(p, ctx) {
     let iz = clamp(ball.z + ball.vz * t, -PITCH.goalWidth / 2 - 0.6, PITCH.goalWidth / 2 + 0.6);
     iz = p.z + (iz - p.z) * 0.82; // he reads most of it — a true corner still beats him
     p.diving = Math.abs(iz - p.z) > 1.1;
-    seek(p, goalX + p.attackDir * 1.1, iz, p.diving ? SPEED.dive : SPEED.keeper);
+    seek(p, goalX + p.attackDir * 1.1, iz, (p.diving ? SPEED.dive : SPEED.keeper) * diffOf(ctx).keeper);
     return;
   }
   const tx = goalX + p.attackDir * 1.1; // a step in front of his own line
   const tz = clamp(ball.z * (Math.abs(ball.x - goalX) < 20 ? 0.62 : 0.35), -3.3, 3.3);
-  seek(p, tx, tz, SPEED.keeper);
+  seek(p, tx, tz, SPEED.keeper * diffOf(ctx).keeper);
 }
 
 /**
@@ -144,6 +153,7 @@ function controlKeeper(p, ctx) {
  */
 export function controlPlayer(p, ctx) {
   const { ball } = ctx;
+  const diff = diffOf(ctx);
   if (p.role === 'GK') return controlKeeper(p, ctx);
   if (ball.owner === p) return controlCarrier(p, ctx);
 
@@ -152,28 +162,28 @@ export function controlPlayer(p, ctx) {
     // Defending: the chosen two press together; the rest hold a goal-side shape.
     if (ctx.pressers.has(p.id)) {
       const c = ball.owner;
-      seek(p, c.x + c.vx * 0.12, c.z + c.vz * 0.12, SPEED.press);
+      seek(p, c.x + c.vx * 0.12, c.z + c.vz * 0.12, SPEED.press * diff.press);
       p.pressing = true;
       return;
     }
     p.pressing = false;
     const { tx, tz } = shapeTarget(p, ball, false);
-    seek(p, tx, tz, dist(p, { x: tx, z: tz }) > 6 ? SPEED.jog : SPEED.walk);
+    seek(p, tx, tz, (dist(p, { x: tx, z: tz }) > 6 ? SPEED.jog : SPEED.walk) * diff.speed);
     return;
   }
   if (!ball.owner) {
     // Loose ball: the two nearest go and win it, the rest keep the shape.
     if (ctx.pressers.has(p.id)) {
-      seek(p, ball.x, ball.z, SPEED.run);
+      seek(p, ball.x, ball.z, SPEED.run * diff.speed);
       return;
     }
     const { tx, tz } = shapeTarget(p, ball, false);
-    seek(p, tx, tz, SPEED.walk);
+    seek(p, tx, tz, SPEED.walk * diff.speed);
     return;
   }
   // Our ball, not mine: support the move, in space, ahead when I am a forward.
   p.pressing = false;
   const base = shapeTarget(p, ball, true);
   const { tx, tz } = intoSpace(p, base.tx, base.tz, ctx.opponents);
-  seek(p, tx, tz, dist(p, { x: tx, z: tz }) > 7 ? SPEED.jog : SPEED.walk);
+  seek(p, tx, tz, (dist(p, { x: tx, z: tz }) > 7 ? SPEED.jog : SPEED.walk) * diff.speed);
 }

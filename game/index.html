@@ -29,6 +29,30 @@
   #hud-banner.show { opacity: 1; transform: translate(-50%, -50%) scale(1); }
   #hud-banner-title { font-size: 52px; font-weight: 900; letter-spacing: 3px; color: #ffd9a0; text-shadow: 0 3px 0 rgba(0,0,0,0.35); }
   #hud-banner-sub { font-size: 17px; color: #eef1f7; margin-top: 4px; }
+  #hud-stats { top: 14px; right: 14px; padding: 8px 13px; font-size: 12.5px; font-weight: 600; letter-spacing: 0.4px; font-variant-numeric: tabular-nums; opacity: 0; transition: opacity 0.2s; }
+  #hud-stats.show { opacity: 1; }
+  #hud-ticker { bottom: 104px; left: 50%; transform: translateX(-50%); padding: 7px 16px; font-size: 14.5px; font-weight: 700; letter-spacing: 0.4px; color: #ffd9a0; white-space: nowrap; opacity: 0; transition: opacity 0.2s; }
+  #hud-ticker.show { opacity: 1; }
+  #hud-stats-panel { top: 55%; left: 50%; transform: translate(-50%, -50%); padding: 14px 26px 16px; min-width: 430px; opacity: 0; pointer-events: none; transition: opacity 0.2s; }
+  #hud-stats-panel.show { opacity: 1; }
+  #hud-stats-panel .ptitle { text-align: center; font-size: 13px; font-weight: 800; letter-spacing: 3px; color: #ffd9a0; margin-bottom: 8px; }
+  #hud-stats-panel .shead, #hud-stats-panel .srow { display: flex; align-items: baseline; gap: 14px; padding: 3px 0; }
+  #hud-stats-panel .shead { font-size: 13px; font-weight: 800; letter-spacing: 1px; border-bottom: 1px solid rgba(255,255,255,0.22); padding-bottom: 6px; margin-bottom: 4px; }
+  #hud-stats-panel .sv { flex: 0 0 74px; font-size: 19px; font-weight: 800; font-variant-numeric: tabular-nums; }
+  #hud-stats-panel .sv.dawn { text-align: right; color: #ffa14d; }
+  #hud-stats-panel .sv.dusk { text-align: left; color: #7ea2ff; }
+  #hud-stats-panel .shead .sv { font-size: 13px; }
+  #hud-stats-panel .sl { flex: 1; text-align: center; font-size: 13.5px; color: #cfd8ea; letter-spacing: 0.6px; }
+  #menu { top: 50%; left: 50%; transform: translate(-50%, -50%); text-align: center; padding: 26px 44px 22px; opacity: 0; pointer-events: none; transition: opacity 0.2s; }
+  #menu.show { opacity: 1; pointer-events: auto; }
+  #menu .mtitle { font-size: 46px; font-weight: 900; letter-spacing: 3px; color: #ffd9a0; text-shadow: 0 3px 0 rgba(0,0,0,0.35); }
+  #menu .msub { font-size: 16px; color: #eef1f7; margin-top: 4px; }
+  #menu .mdiff-label { font-size: 11.5px; letter-spacing: 3px; color: #cfd8ea; margin-top: 18px; }
+  #menu .mdiff { display: flex; gap: 10px; justify-content: center; margin-top: 8px; }
+  #menu .mdiff button { font: inherit; font-size: 16.5px; font-weight: 800; letter-spacing: 1px; color: #cfd8ea; background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.25); border-radius: 9px; padding: 9px 22px; cursor: pointer; }
+  #menu .mdiff button.selected { color: #10131c; background: #ffd9a0; border-color: #ffd9a0; }
+  #menu .msystems { font-size: 13px; color: #cfd8ea; margin-top: 16px; max-width: 560px; line-height: 1.55; }
+  #menu .mstart { font-size: 14.5px; font-weight: 700; color: #ffe14d; margin-top: 12px; }
 </style>
 </head>
 <body>
@@ -60,6 +84,29 @@
 <div id="hud-banner" class="panel">
   <div id="hud-banner-title"></div>
   <div id="hud-banner-sub"></div>
+</div>
+
+<div id="hud-stats" class="panel"></div>
+
+<div id="hud-ticker" class="panel"></div>
+
+<div id="hud-stats-panel" class="panel">
+  <div class="ptitle">MATCH STATISTICS</div>
+  <div class="shead"><span class="sv dawn">DAWN</span><span class="sl"></span><span class="sv dusk">DUSK</span></div>
+  <div id="hud-stats-rows"></div>
+</div>
+
+<div id="menu" class="panel">
+  <div class="mtitle">DAWN PITCH 3D</div>
+  <div class="msub">Seven-a-side at sunrise — Dawn in orange, Dusk in blue</div>
+  <div class="mdiff-label">DIFFICULTY</div>
+  <div class="mdiff">
+    <button type="button" data-difficulty="casual">CASUAL</button>
+    <button type="button" data-difficulty="pro">PRO</button>
+    <button type="button" data-difficulty="legend">LEGEND</button>
+  </div>
+  <div class="msystems">7v7 football with a two-man press, through-balls down flashing passing lanes, charged rising shots, stamina that tires the press, and keepers who dive. Live match statistics run all game — shots, shots on target, possession, completed passes, saves — with a full statistics panel at the whistle, a match-event ticker, and three difficulty levels.</div>
+  <div class="mstart">Click a difficulty — or press 1, 2, 3 — to kick off. Any other key starts on PRO.</div>
 </div>
 
 <script src="./vendor/three.min.js"></script>
