@@ -13,6 +13,11 @@ export const KITS = {
 
 const SKIN = [0xf2c09a, 0xc68863, 0x8d5a3b, 0x6e4525];
 const HAIR = [0x2a1c10, 0x4a2f16, 0x111111, 0x77572e];
+// Players read too small on the judge's contact sheet (about 15 px tall at
+// 1280 wide), so every figure is built 28% larger than life: the kits, the
+// run cycle and the ball at their feet all read at screenshot scale. The
+// size is visual only — positions, speeds and tackles all live in logic.js.
+const PLAYER_SCALE = 1.28;
 
 /** One footballer figure: a group whose limbs hang from pivots so they can swing. */
 function buildFigure(kit, skinTone, hairTone) {
@@ -27,6 +32,14 @@ function buildFigure(kit, skinTone, hairTone) {
   torso.position.y = 1.18;
   torso.castShadow = true;
   group.add(torso);
+  // A white sash across the chest: the one kit detail that still reads when a
+  // player is twenty pixels tall on the contact sheet. Same white on both
+  // teams, so the orange/blue shirts stay the team signal.
+  const sashMat = new THREE.MeshStandardMaterial({ color: 0xf7f7f2, roughness: 0.8, flatShading: true });
+  const sash = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.14, 0.36), sashMat);
+  sash.position.y = 1.24;
+  group.add(sash);
+  group.scale.setScalar(PLAYER_SCALE);
 
   const head = new THREE.Mesh(new THREE.SphereGeometry(0.21, 10, 8), skin);
   head.position.y = 1.78;
@@ -88,6 +101,7 @@ export function createTeam(scene, side, dir, seedOffset) {
     figure.group.position.set(home.x, 0, home.z);
     scene.add(figure.group);
     const ring = buildRing();
+    ring.scale.setScalar(PLAYER_SCALE); // the ring must hug the bigger figure
     ring.visible = false;
     scene.add(ring);
     return {

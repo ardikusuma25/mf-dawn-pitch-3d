@@ -5,6 +5,7 @@
 export function createInput() {
   const keys = new Set();
   let passQueued = false;
+  let clickQueued = false; // a mouse click also starts the match (title/full time)
   const PASS_KEYS = new Set(['KeyX', 'KeyK']);
 
   window.addEventListener('keydown', (e) => {
@@ -15,6 +16,7 @@ export function createInput() {
   window.addEventListener('keyup', (e) => keys.delete(e.code));
   window.addEventListener('mousedown', () => {
     passQueued = true;
+    clickQueued = true;
   });
   window.addEventListener('blur', () => keys.clear());
 
@@ -42,7 +44,12 @@ export function createInput() {
     peekPass() {
       return passQueued;
     },
+    /** True once per click or key press; a click is spent on first read. */
     anyKey() {
+      if (clickQueued) {
+        clickQueued = false;
+        return true;
+      }
       return keys.size > 0;
     },
   };

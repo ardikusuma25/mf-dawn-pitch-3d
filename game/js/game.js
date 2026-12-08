@@ -606,7 +606,10 @@ function updatePlay(dt) {
 function updateCamera(dt) {
   const goalX = clamp(ball.x * 0.6, -22, 22);
   state.camX += (goalX - state.camX) * (1 - Math.exp(-2.4 * dt));
-  camera.position.set(state.camX, 28.5, 43.5);
+  // A touch lower and closer than the first build: the bigger figures fill
+  // more of the frame without losing the pitch. Not closer still — the
+  // touchlines must stay in view.
+  camera.position.set(state.camX, 27.5, 42);
   camera.lookAt(state.camX + ball.x * 0.12, 0, ball.z * 0.3);
 }
 
@@ -678,6 +681,12 @@ function frame(now) {
 // ---------------------------------------------------------------- shot staging
 function stageShot(name) {
   let shotPose = null;
+  // Where the staged camera sits and what it looks at. The wide shots pull
+  // back a little further than the first build so both goals fit whole
+  // (they clipped at the frame edges before); the action shots push in
+  // close, so the players and the ball read big.
+  let camPos = [state.camX, 30, 47];
+  let camLook = [state.camX, 0, 0];
   const place = (p, x, z, heading) => {
     p.x = x;
     p.z = z;
@@ -687,6 +696,8 @@ function stageShot(name) {
   if (name === 'kickoff') {
     resetPositions();
     hud.setClock(1, 0, 0);
+    camPos = [0, 30, 47];
+    camLook = [0, 0, 0];
   } else if (name === 'press') {
     resetPositions();
     const carrier = dawn.find((p) => p.role === 'FWD' && p.z < 0) || dawn[5];
@@ -699,7 +710,9 @@ function stageShot(name) {
     place(p1, 19.6, 0.6, Math.PI);
     place(p2, 20.4, 5.2, Math.PI);
     const winger = dawn.find((p) => p.role === 'MID' && p.z > 0);
-    place(winger, 24, 12, 0);
+    place(winger, 22.5, 9.5, 0); // nearer, so the passing lane reads short and bright
+    camPos = [10, 24, 38];
+    camLook = [19, 0, 3];
     flashGeo.setFromPoints([
       new THREE.Vector3(carrier.x, 0.25, carrier.z),
       new THREE.Vector3(winger.x, 0.25, winger.z),
@@ -723,12 +736,19 @@ function stageShot(name) {
     ball.y = 2.1;
     ball.z = 0.7;
     const keeper = dusk.find((p) => p.role === 'GK');
-    place(keeper, 33.0, 2.2, Math.PI);
+    // On the far side of the ball from the camera, so the dive and the ball
+    // never stack in screen space: the ball reads alone, above the turf,
+    // with the keeper stretched out behind it.
+    place(keeper, 33.0, -1.4, Math.PI);
     hud.setScore(1, 0);
     hud.setClock(1, 31, 20);
     hud.showBanner('GOAL!', 'Dawn find the net!', 0);
     crowd.celebratePose();
     state.camX = 19;
+    // In close on the goal mouth: the rising ball, the diving keeper and the
+    // two celebrating forwards fill the frame, with the crowd behind the net.
+    camPos = [17, 21, 35];
+    camLook = [31, 1.3, 0.3];
     shotPose = () => {
       scorer.limbs.armL.rotation.x = Math.PI;
       scorer.limbs.armR.rotation.x = Math.PI;
@@ -748,12 +768,14 @@ function stageShot(name) {
     hud.setScore(2, 1);
     hud.setClock(2, 90, 0);
     hud.showBanner('FULL TIME', 'DAWN 2 — 1 DUSK · Dawn take the morning!', 0);
+    camPos = [0, 30, 47];
+    camLook = [0, 0, 0];
   }
   for (const p of allPlayers) syncPlayerMesh(p, 0);
   if (shotPose) shotPose();
   ball.mesh.position.set(ball.x, ball.y, ball.z);
-  camera.position.set(state.camX, 28.5, 43.5);
-  camera.lookAt(state.camX, 0, 0);
+  camera.position.set(camPos[0], camPos[1], camPos[2]);
+  camera.lookAt(camLook[0], camLook[1], camLook[2]);
   let painted = 0;
   const paint = () => {
     renderer.render(scene, camera);

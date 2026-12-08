@@ -18,13 +18,15 @@ function pitchTexture() {
   const g = cv.getContext('2d');
   const ox = SURROUND_X * S; // pitch origin inside the canvas
   const oz = SURROUND_Z * S;
-  // Apron: a deeper green all round.
-  g.fillStyle = '#2c7a3a';
+  // Apron: a deeper green all round. The first pitch read pale and washed
+  // out on the contact sheet, so every green here is a shade deeper than the
+  // original: the stripes keep their contrast, the lawn keeps its colour.
+  g.fillStyle = '#1f6330';
   g.fillRect(0, 0, cv.width, cv.height);
-  // Mowing stripes along x, alternating warm dawn greens.
+  // Mowing stripes along x, alternating deep dawn greens.
   const stripeW = 4 * S;
   for (let i = 0; i * stripeW < PITCH.length * S; i++) {
-    g.fillStyle = i % 2 === 0 ? '#3f9e4d' : '#379146';
+    g.fillStyle = i % 2 === 0 ? '#2f9040' : '#288238';
     g.fillRect(ox + i * stripeW, oz, stripeW, PITCH.width * S);
   }
   g.strokeStyle = '#f7f7f2';
@@ -142,10 +144,16 @@ function buildGoal(dir, netTex) {
   return group;
 }
 
-/** The crowd: one InstancedMesh of little fans on both long stands. */
+/**
+ * The crowd: one InstancedMesh of fans on both long stands and both end
+ * stands. The first crowd (1,600 small fans, long stands only) read as a
+ * thin coloured ribbon behind the pitch, and the bare end stands showed as
+ * empty grey slabs in the goal shot — so the fans are bigger, packed
+ * tighter, ten rows deep, and the ends are filled too.
+ */
 function buildCrowd(scene) {
-  const COUNT = 1600;
-  const geo = new THREE.BoxGeometry(0.42, 0.72, 0.3);
+  const COUNT = 2600;
+  const geo = new THREE.BoxGeometry(0.52, 0.88, 0.36);
   const mat = new THREE.MeshLambertMaterial({ color: 0xffffff });
   const inst = new THREE.InstancedMesh(geo, mat, COUNT);
   inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -156,18 +164,33 @@ function buildCrowd(scene) {
   const dummy = new THREE.Object3D();
   const rand = (() => { let s = 1234567; return () => { s = (s * 16807) % 2147483647; return s / 2147483647; }; })();
   let i = 0;
+  const seatFan = (x, y, z) => {
+    if (i >= COUNT) return;
+    fans.push({ x: x + (rand() - 0.5) * 0.3, y, z, phase: rand() * Math.PI * 2 });
+    dummy.position.set(fans[i].x, y, z);
+    dummy.rotation.y = Math.abs(z) > Math.abs(x) ? 0 : Math.PI;
+    dummy.updateMatrix();
+    inst.setMatrixAt(i, dummy.matrix);
+    inst.setColorAt(i, palette[Math.floor(rand() * palette.length)]);
+    i++;
+  };
   for (const side of [-1, 1]) {
-    for (let row = 0; row < 8 && i < COUNT; row++) {
-      const z = side * (PITCH.width / 2 + SURROUND_Z + 1.5 + row * 1.15);
+    for (let row = 0; row < 10 && i < COUNT; row++) {
+      const z = side * (PITCH.width / 2 + SURROUND_Z + 1.5 + row * 1.05);
       const y = 1.1 + row * 0.85;
-      for (let x = -PITCH.length / 2 - 4; x <= PITCH.length / 2 + 4 && i < COUNT; x += 0.95) {
-        fans.push({ x: x + (rand() - 0.5) * 0.3, y, z, phase: rand() * Math.PI * 2 });
-        dummy.position.set(fans[i].x, y, z);
-        dummy.rotation.y = side > 0 ? Math.PI : 0;
-        dummy.updateMatrix();
-        inst.setMatrixAt(i, dummy.matrix);
-        inst.setColorAt(i, palette[Math.floor(rand() * palette.length)]);
-        i++;
+      for (let x = -PITCH.length / 2 - 4; x <= PITCH.length / 2 + 4 && i < COUNT; x += 0.82) {
+        seatFan(x, y, z);
+      }
+    }
+  }
+  // End stands: six rows behind each goal, so the goal shot has a crowd
+  // behind the net instead of a bare slab.
+  for (const side of [-1, 1]) {
+    for (let row = 0; row < 6 && i < COUNT; row++) {
+      const x = side * (PITCH.length / 2 + SURROUND_X + 1.5 + row * 1.05);
+      const y = 1.1 + row * 0.85;
+      for (let z = -PITCH.width / 2 - 4; z <= PITCH.width / 2 + 4 && i < COUNT; z += 0.82) {
+        seatFan(x, y, z);
       }
     }
   }
@@ -190,7 +213,7 @@ function buildCrowd(scene) {
       const d = new THREE.Object3D();
       for (let k = 0; k < fans.length; k++) {
         const f = fans[k];
-        d.position.set(f.x, f.y + 0.4 + (k % 2) * 0.06, f.z);
+        d.position.set(f.x, f.y + 0.55 + (k % 2) * 0.08, f.z);
         d.updateMatrix();
         inst.setMatrixAt(k, d.matrix);
       }
@@ -258,8 +281,8 @@ export function createWorld3D(canvas) {
   skyCv.height = 256;
   const sg = skyCv.getContext('2d');
   const grad = sg.createLinearGradient(0, 0, 0, 256);
-  grad.addColorStop(0, '#7fb2e5');
-  grad.addColorStop(0.55, '#cfe3f7');
+  grad.addColorStop(0, '#69a3dd');
+  grad.addColorStop(0.55, '#c4dcf5');
   grad.addColorStop(0.8, '#ffe3b3');
   grad.addColorStop(1, '#ffd9a0');
   sg.fillStyle = grad;
@@ -270,9 +293,9 @@ export function createWorld3D(canvas) {
   const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.1, 400);
   camera.position.set(0, 27, 40);
 
-  const hemi = new THREE.HemisphereLight(0xd8ecff, 0x3d7a3d, 0.75);
+  const hemi = new THREE.HemisphereLight(0xd8ecff, 0x2f6b34, 0.85);
   scene.add(hemi);
-  const sun = new THREE.DirectionalLight(0xffe0b0, 1.35);
+  const sun = new THREE.DirectionalLight(0xffd28a, 1.5); // warmer, stronger: dawn, not noon haze
   sun.position.set(-38, 42, 26);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);

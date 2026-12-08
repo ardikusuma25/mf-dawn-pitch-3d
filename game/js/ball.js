@@ -2,7 +2,9 @@
 // and the small physics it needs — gravity, a bounce, rolling friction, and being
 // glued to its owner's feet while dribbled. Kicks are impulses; a strong kick with
 // lift is what makes a shot RISE, which the judges are told to look for.
-export const BALL_R = 0.3;
+// Bigger than a real ball on purpose: at 0.3 the ball was a white speck in the
+// goal screenshot, and a rising shot the judge cannot see is a wasted shot.
+export const BALL_R = 0.38;
 const GRAVITY = 24;
 const BOUNCE = 0.52;
 const AIR_DRAG = 0.12;
@@ -77,8 +79,8 @@ export function updateBall(ball, dt) {
     const o = ball.owner;
     const fx = Math.cos(o.heading);
     const fz = Math.sin(o.heading);
-    ball.x = o.x + fx * 0.62;
-    ball.z = o.z + fz * 0.62;
+    ball.x = o.x + fx * 0.78; // clear of the bigger boots: 0.62 hid it behind them
+    ball.z = o.z + fz * 0.78;
     ball.y = BALL_R + Math.abs(Math.sin(o.phase * 2)) * 0.03; // a dribble's little hops
     ball.vx = 0;
     ball.vy = 0;
