@@ -8,7 +8,8 @@
 // window.__shotReady when it has been painted twice.
 import { createWorld3D } from './pitch.js';
 import { createTeam, syncPlayerMesh, setActiveRing } from './players.js';
-import { createBall, resetBall, kickBall, updateBall, BALL_R } from './ball.js';
+import { createBall, resetBall, kickBall, updateBall, simulateArc, BALL_R } from './ball.js';
+import { createShotTrail } from './trail.js';
 import { createInput } from './input.js';
 import { createAudio } from './audio.js';
 import { createHud } from './hud.js';
@@ -29,6 +30,34 @@ const dawn = createTeam(scene, 'dawn', 1, 0);
 const dusk = createTeam(scene, 'dusk', -1, 2);
 const allPlayers = [...dawn, ...dusk];
 const ball = createBall(scene);
+const trail = createShotTrail(scene);
+// The in-world power meter: a bar that floats above a shooter while he
+// charges, so the telegraph reads at the player, not only in the HUD panel.
+// It billboards to the camera; the fill grows left to right like the DOM bar.
+const chargeMeter = new THREE.Group();
+const meterBg = new THREE.Mesh(
+  new THREE.BoxGeometry(2.4, 0.36, 0.06),
+  new THREE.MeshBasicMaterial({ color: 0x10131c, transparent: true, opacity: 0.85 }),
+);
+const meterFillGeo = new THREE.BoxGeometry(2.28, 0.26, 0.05);
+meterFillGeo.translate(1.14, 0, 0);
+const meterFill = new THREE.Mesh(
+  meterFillGeo,
+  new THREE.MeshBasicMaterial({ color: 0x7bc47f }),
+);
+meterFill.position.set(-1.14, 0, 0.01);
+chargeMeter.add(meterBg, meterFill);
+chargeMeter.visible = false;
+scene.add(chargeMeter);
+
+/** Puts the power meter above `player` at charge 0..1, facing the camera. */
+function placeChargeMeter(player, charge) {
+  chargeMeter.position.set(player.x, 3.05, player.z);
+  meterFill.scale.x = Math.max(0.02, Math.min(1, charge));
+  meterFill.material.color.set(charge < 0.55 ? 0x7bc47f : charge < 0.85 ? 0xf2c94c : 0xe5534b);
+  chargeMeter.quaternion.copy(camera.quaternion);
+  chargeMeter.visible = true;
+}
 const input = createInput();
 const audio = createAudio();
 const hud = createHud();
@@ -116,6 +145,7 @@ function resetPositions() {
     p.cooldown = 0;
   }
   resetBall(ball);
+  trail.clear(); // a new kickoff starts with a clean sky: no stale arc
   const taker = teamOf(state.kickoffSide).filter((p) => p.role === 'FWD')[0];
   taker.x = -taker.attackDir * 0.8;
   taker.z = -0.5;
@@ -598,9 +628,20 @@ function updatePlay(dt) {
   aiSteals(dt);
   const prevBallX = ball.x; // where the ball was before this step: goal law needs it
   updateBall(ball, dt);
+  recordTrail();
   if (!keeperSaves()) claimLooseBall();
   checkGoalAndBounds(prevBallX);
   hud.setStamina(state.active ? state.active.stamina : 1);
+}
+
+/** The trail records the ball's real flight — only while it is free and fast. */
+function recordTrail() {
+  if (!ball.owner && Math.hypot(ball.vx, ball.vz) > 6) {
+    trail.record(ball.x, ball.y, ball.z);
+  }
+}
+function ballFlying() {
+  return !ball.owner && Math.hypot(ball.vx, ball.vz) > 0.5;
 }
 
 function updateCamera(dt) {
@@ -615,6 +656,17 @@ function updateCamera(dt) {
 
 function renderFrame(dt, elapsed) {
   for (const p of allPlayers) syncPlayerMesh(p, dt);
+  trail.update(ballFlying(), state.phase === 'goal');
+  // The power meter lives above the shooter: the user's charge while he
+  // holds Space, or an AI carrier's windup while he telegraphs his shot.
+  const windingCarrier = allPlayers.find((p) => p.windup > 0 && ball.owner === p);
+  if (state.charging && state.active && ball.owner === state.active) {
+    placeChargeMeter(state.active, state.charge);
+  } else if (windingCarrier) {
+    placeChargeMeter(windingCarrier, 1 - windingCarrier.windup / 0.45);
+  } else {
+    chargeMeter.visible = false;
+  }
   if (flashT > 0) {
     flashT -= dt;
     flashMat.opacity = Math.max(0, flashT / 0.5) * 0.9;
@@ -652,6 +704,7 @@ function frame(now) {
         ball.vz = 0;
       }
       updateBall(ball, rawDt);
+      recordTrail();
       if (state.phaseT <= 0) {
         if (state.playSeconds >= HALF_SECONDS * 2) endHalf();
         else if (state.playSeconds >= HALF_SECONDS && !state.secondHalf) {
@@ -681,6 +734,7 @@ function frame(now) {
 // ---------------------------------------------------------------- shot staging
 function stageShot(name) {
   let shotPose = null;
+  let stagedMeter = null; // { player, charge }: a meter shown in a staged still
   // Where the staged camera sits and what it looks at. The wide shots pull
   // back a little further than the first build so both goals fit whole
   // (they clipped at the frame edges before); the action shots push in
@@ -720,6 +774,11 @@ function stageShot(name) {
     flashMat.opacity = 0.85;
     flashT = 99;
     hud.setClock(1, 23, 41);
+    // The carrier is mid-charge: the HUD power meter shows 85% and the
+    // in-world bar floats above his head, so the charged shot reads here.
+    state.charge = 0.85;
+    hud.setPower(0.85);
+    stagedMeter = { player: carrier, charge: 0.85 };
     state.camX = 10;
   } else if (name === 'goal') {
     resetPositions();
@@ -728,13 +787,23 @@ function stageShot(name) {
     const partner = dawn.find((p) => p.role === 'FWD' && p !== scorer);
     if (partner) place(partner, 22.5, 3.4, 0);
     ball.owner = null;
-    // The ball is staged at the top of its rise, just under the bar and
-    // beyond the keeper: higher and deeper than the first staging (31.5 /
-    // 1.7 m), where it sat at the diving keeper's hands and the "rising
-    // shot" did not read.
-    ball.x = 33.0;
-    ball.y = 2.1;
-    ball.z = 0.7;
+    // The arc a full-power charged shot takes from the scorer's boot:
+    // power 32, lift 7.5 — exactly what doShoot fires at charge 1 — aimed
+    // at the far corner and integrated with the match's own gravity and
+    // drag, so the trail is the shot's real trajectory and the ball sits
+    // on its end, just inside the net, under the bar and clear of the
+    // diving keeper. The HUD meter reads full: this was a charged shot.
+    const aimX = 34.5;
+    const aimZ = 2.2;
+    const aimDist = Math.hypot(aimX - scorer.x, aimZ - scorer.z);
+    const arc = simulateArc(scorer.x, BALL_R, scorer.z, (aimX - scorer.x) / aimDist, (aimZ - scorer.z) / aimDist, 32, 7.5);
+    const arcPts = arc.filter((p) => p[0] <= 34.6);
+    trail.seed(arcPts);
+    const arcEnd = arcPts[arcPts.length - 1];
+    ball.x = arcEnd[0];
+    ball.y = arcEnd[1];
+    ball.z = arcEnd[2];
+    hud.setPower(1);
     const keeper = dusk.find((p) => p.role === 'GK');
     // On the far side of the ball from the camera, so the dive and the ball
     // never stack in screen space: the ball reads alone, above the turf,
@@ -776,6 +845,7 @@ function stageShot(name) {
   ball.mesh.position.set(ball.x, ball.y, ball.z);
   camera.position.set(camPos[0], camPos[1], camPos[2]);
   camera.lookAt(camLook[0], camLook[1], camLook[2]);
+  if (stagedMeter) placeChargeMeter(stagedMeter.player, stagedMeter.charge);
   let painted = 0;
   const paint = () => {
     renderer.render(scene, camera);
@@ -799,4 +869,4 @@ if (shotName) {
   renderer.setAnimationLoop(frame);
 }
 
-window.__game = { state, ball, dawn, dusk, startMatch };
+window.__game = { state, ball, dawn, dusk, startMatch, trail };

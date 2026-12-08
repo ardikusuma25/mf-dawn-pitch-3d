@@ -73,6 +73,35 @@ export function kickBall(ball, dirX, dirZ, power, lift) {
   if (ball.y < BALL_R) ball.y = BALL_R;
 }
 
+/**
+ * The flight a struck ball would take from (x0, y0, z0), integrated with the
+ * same gravity, drag and step order updateBall uses — so a trail seeded from
+ * this arc is the shot's real trajectory, not a drawn guess. Stops when the
+ * ball lands or after 4 seconds of flight.
+ */
+export function simulateArc(x0, y0, z0, dirX, dirZ, power, lift) {
+  let x = x0;
+  let y = y0;
+  let z = z0;
+  let vx = dirX * power;
+  let vz = dirZ * power;
+  let vy = lift;
+  const dt = 1 / 60;
+  const pts = [[x, y, z]];
+  for (let i = 0; i < 240; i++) {
+    vy -= GRAVITY * dt;
+    x += vx * dt;
+    z += vz * dt;
+    y += vy * dt;
+    const drag = Math.max(0, 1 - AIR_DRAG * dt);
+    vx *= drag;
+    vz *= drag;
+    pts.push([x, y, z]);
+    if (y <= BALL_R) break;
+  }
+  return pts;
+}
+
 /** Advances the ball one step: glued to its owner, or flying and rolling free. */
 export function updateBall(ball, dt) {
   if (ball.owner) {
